@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.cad.command.CommandRegistry
+import com.example.cad.command.ShapeInputController
 import com.example.cad.model.*
 import com.example.ui.canvas.CadViewportCanvas
 import com.example.ui.components.*
@@ -158,27 +159,40 @@ fun CadEditorScreen(
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = CadTextPrimary)
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
                             text = state.document.name + (if (state.isDirty) " *" else ""),
                             style = MaterialTheme.typography.titleSmall,
                             color = CadTextPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Spacer(Modifier.width(6.dp))
                         Box(
                             modifier = Modifier
+                                .wrapContentWidth(unbounded = true)
                                 .background(
                                     if (state.document.isReadOnlyDwgStub) CadAmberContainer else CadCyanContainer,
-                                    RoundedCornerShape(4.dp)
+                                    RoundedCornerShape(6.dp)
                                 )
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                .border(
+                                    1.dp,
+                                    if (state.document.isReadOnlyDwgStub) CadAmber.copy(alpha = 0.55f) else CadCyan.copy(alpha = 0.55f),
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .testTag("editor_format_badge")
                         ) {
                             Text(
                                 text = state.document.fileFormat,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (state.document.isReadOnlyDwgStub) CadAmber else CadCyan
+                                color = if (state.document.isReadOnlyDwgStub) CadAmber else CadCyan,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -186,7 +200,8 @@ fun CadEditorScreen(
                         text = "${state.document.entities.size} entities • Layer: ${state.document.currentLayerName}",
                         style = MaterialTheme.typography.labelSmall,
                         color = CadTextTertiary,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 IconButton(
@@ -316,6 +331,21 @@ fun CadEditorScreen(
 
                     // Turquoise Step-by-Step Instruction Banner for LINE / Special Modes, or Standard Tool Prompt
                     val isLineMode = state.activeTool == CadTool.LINE
+                    val isShapeDrawMode = state.activeTool.category == ToolCategory.DRAW && state.activeTool != CadTool.LINE
+                    val isMeasureActive = state.activeTool.category == ToolCategory.MEASURE ||
+                        state.specialMode == SpecialCommandMode.MEASURE_RADIUS ||
+                        state.specialMode == SpecialCommandMode.MEASURE_DIAMETER
+                    val liveDrawReadout = if (state.activeTool.category == ToolCategory.DRAW) {
+                        ShapeInputController.buildLiveReadout(
+                            tool = state.activeTool,
+                            anchor = state.pendingPoints.lastOrNull(),
+                            cursor = state.cursorWorld,
+                            shapeState = state.shapeInputState,
+                            lineInputState = state.lineInputState,
+                            polygonSides = state.polygonSides,
+                            unit = state.document.unit
+                        )
+                    } else null
                     val instructionText = when {
                         isLineMode -> state.commandState.instructionText.ifEmpty { "Specify first point" }
                         state.specialMode != SpecialCommandMode.NONE -> state.commandState.instructionText
@@ -382,7 +412,25 @@ fun CadEditorScreen(
                         }
                     }
 
-                    state.lastMeasurement?.let { m ->
+                    // Dynamic live readout: active Draw dimensions OR active Measure result (never stale!)
+                    if (liveDrawReadout != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            color = CadTurquoiseContainer.copy(alpha = 0.94f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .widthIn(max = 195.dp)
+                                .border(1.dp, CadTurquoise.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
+                                .testTag("live_draw_readout_badge")
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                Text(liveDrawReadout.title, style = MaterialTheme.typography.labelSmall, color = CadTurquoise, maxLines = 1)
+                                Text(liveDrawReadout.primaryValue, style = CadMonoStyle, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(liveDrawReadout.details, style = MaterialTheme.typography.labelSmall, color = CadTextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    } else if (isMeasureActive && state.lastMeasurement != null) {
+                        val m = state.lastMeasurement!!
                         Spacer(Modifier.width(8.dp))
                         Surface(
                             color = CadAmberContainer.copy(alpha = 0.94f),
@@ -391,6 +439,7 @@ fun CadEditorScreen(
                                 .widthIn(max = 175.dp)
                                 .border(1.dp, CadAmber.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
                                 .clickable { showMeasure = true }
+                                .testTag("measure_readout_badge")
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                                 Text(m.title, style = MaterialTheme.typography.labelSmall, color = CadAmber, maxLines = 1)
@@ -401,11 +450,12 @@ fun CadEditorScreen(
                     }
                 }
 
-                // Floating CAD Utility Pill (Right side) — shifts upward during LINE mode so it never overlaps keypad
+                // Floating CAD Utility Pill (Right side) — shifts upward during Draw input panels so nothing overlaps
+                val shiftUtilityUp = isLineMode || isShapeDrawMode
                 Column(
                     modifier = Modifier
-                        .align(if (isLineMode) Alignment.TopEnd else Alignment.CenterEnd)
-                        .padding(top = if (isLineMode) 68.dp else 0.dp, end = 8.dp)
+                        .align(if (shiftUtilityUp) Alignment.TopEnd else Alignment.CenterEnd)
+                        .padding(top = if (shiftUtilityUp) 86.dp else 0.dp, end = 8.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(CadCharcoal.copy(alpha = 0.90f))
                         .border(1.dp, CadBorder, RoundedCornerShape(14.dp))
@@ -464,6 +514,25 @@ fun CadEditorScreen(
                         onConfirm = { viewModel.onLineConfirmInput() },
                         onFinish = { viewModel.finishActiveTool() },
                         onUndoSegment = { viewModel.onLineUndoLastSegment() },
+                        onCancel = { viewModel.cancelActiveTool() }
+                    )
+                }
+
+                // Floating Dynamic Dimension & Editable Numeric Input Panel for all other Draw tools
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isShapeDrawMode,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                ) {
+                    ShapeDimensionPanel(
+                        tool = state.activeTool,
+                        shapeState = state.shapeInputState,
+                        pointCount = state.pendingPoints.size,
+                        onFieldChange = { f, v -> viewModel.onShapeFieldChanged(f, v) },
+                        onUnlockAll = { viewModel.onShapeUnlockAll() },
+                        onApply = { viewModel.onApplyShapeInput() },
+                        onFinishMulti = { viewModel.finishActiveTool() },
                         onCancel = { viewModel.cancelActiveTool() }
                     )
                 }

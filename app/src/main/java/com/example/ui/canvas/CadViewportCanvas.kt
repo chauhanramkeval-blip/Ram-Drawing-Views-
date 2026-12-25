@@ -26,6 +26,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
+import com.example.cad.command.ShapeInputController
 import com.example.cad.engine.CadGeometry
 import com.example.cad.model.*
 import com.example.ui.theme.*
@@ -592,50 +593,138 @@ private fun DrawScope.drawRubberbandPreview(
                 c.nativeCanvas.drawText(label, lx, ly, textPaint)
             }
         }
-        CadTool.RAY, CadTool.XLINE, CadTool.DIM_LINEAR, CadTool.DIM_ALIGNED,
+        CadTool.RAY, CadTool.XLINE -> {
+            val target = ShapeInputController.resolveTargetPoint(state.shapeInputState, pts[0], cur)
+            val a = toScreen(pts[0]); val b = toScreen(target)
+            val strokeEffect = if (state.shapeInputState.isLocked) null else dash
+            drawLine(previewColor, a, b, strokeWidth = 2.2f, pathEffect = strokeEffect)
+            drawCircle(CadCyan, 5f, b, style = Stroke(1.8f))
+            val (d, ang) = com.example.cad.command.CommandInputController.polarFromPoints(pts[0], target)
+            drawDimTag(
+                label = "${"%.1f".format(d)} ${state.document.unit.symbol}  ∠${"%.1f".format(ang)}°",
+                anchor = Offset((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f - 12f),
+                textPaint = textPaint
+            )
+        }
+        CadTool.DIM_LINEAR, CadTool.DIM_ALIGNED,
         CadTool.MEASURE_DIST, CadTool.LEADER, CadTool.MLEADER, CadTool.MOVE, CadTool.COPY,
         CadTool.ROTATE, CadTool.MIRROR, CadTool.SCALE, CadTool.STRETCH -> {
             val a = toScreen(pts.last()); val b = toScreen(cur)
             drawLine(previewColor, a, b, strokeWidth = 2f, pathEffect = dash)
             val d = pts.last().distanceTo(cur)
-            textPaint.color = CadTurquoise.toArgb()
-            textPaint.textSize = 24f
-            drawIntoCanvas { c ->
-                c.nativeCanvas.drawText("${"%.1f".format(d)} ${state.document.unit.symbol}", (a.x + b.x) * 0.5f + 8f, (a.y + b.y) * 0.5f - 8f, textPaint)
-            }
+            val ang = Math.toDegrees(atan2(cur.y - pts.last().y, cur.x - pts.last().x))
+            drawDimTag(
+                label = "${"%.1f".format(d)} ${state.document.unit.symbol}  ∠${"%.1f".format(ang)}°",
+                anchor = Offset((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f - 10f),
+                textPaint = textPaint
+            )
         }
-        CadTool.CIRCLE, CadTool.DONUT -> {
+        CadTool.CIRCLE -> {
+            val (radW, angDeg) = ShapeInputController.resolveCircle(state.shapeInputState, pts[0], cur)
             val c = toScreen(pts[0])
-            val r = (pts[0].distanceTo(cur) * state.viewport.zoom).toFloat().coerceAtLeast(1f)
-            drawCircle(previewColor, r, c, style = Stroke(2f, pathEffect = dash))
-            drawLine(previewColor.copy(alpha = 0.5f), c, toScreen(cur), 1.5f)
+            val r = (radW * state.viewport.zoom).toFloat().coerceAtLeast(1f)
+            val radEnd = com.example.cad.command.CommandInputController.endpointFromPolar(pts[0], radW, angDeg)
+            val endPx = toScreen(radEnd)
+            val strokeEffect = if (state.shapeInputState.isLocked) null else dash
+            drawCircle(previewColor, r, c, style = Stroke(2.2f, pathEffect = strokeEffect))
+            drawLine(previewColor.copy(alpha = 0.6f), c, endPx, 1.5f)
+            drawCircle(CadCyan, 4.5f, endPx, style = Stroke(1.6f))
+            drawDimTag(
+                label = "R ${"%.1f".format(radW)} (Ø${"%.1f".format(radW * 2.0)})  ∠${"%.1f".format(angDeg)}°",
+                anchor = Offset((c.x + endPx.x) * 0.5f, (c.y + endPx.y) * 0.5f - 14f),
+                textPaint = textPaint
+            )
+        }
+        CadTool.DONUT -> {
+            val spec = ShapeInputController.resolveDonut(state.shapeInputState, pts[0], cur)
+            val c = toScreen(pts[0])
+            val ro = (spec.outerRadius * state.viewport.zoom).toFloat().coerceAtLeast(2f)
+            val ri = (spec.innerRadius * state.viewport.zoom).toFloat().coerceAtLeast(1f)
+            val ringColor = if (spec.isValid) previewColor else CadCoral
+            val strokeEffect = if (state.shapeInputState.isLocked) null else dash
+            if (ro > ri) {
+                val mid = (ro + ri) * 0.5f
+                drawCircle(ringColor.copy(alpha = 0.25f), mid, c, style = Stroke(width = (ro - ri).coerceAtLeast(1f)))
+            }
+            drawCircle(ringColor, ro, c, style = Stroke(2f, pathEffect = strokeEffect))
+            drawCircle(ringColor, ri, c, style = Stroke(1.8f, pathEffect = strokeEffect))
+            drawDimTag(
+                label = "OR ${"%.1f".format(spec.outerRadius)}  IR ${"%.1f".format(spec.innerRadius)}  (OD ${"%.1f".format(spec.outerRadius * 2)})",
+                anchor = Offset(c.x, c.y - ro - 16f),
+                textPaint = textPaint
+            )
         }
         CadTool.RECTANGLE, CadTool.HATCH -> {
-            val verts = CadGeometry.rectangleVertices(pts[0], cur)
+            val spec = ShapeInputController.resolveRectangleParams(state.shapeInputState, pts[0], cur)
+            val strokeEffect = if (state.shapeInputState.isLocked) null else dash
             val p = Path().apply {
-                val p0 = toScreen(verts[0]); moveTo(p0.x, p0.y)
-                verts.drop(1).forEach { val sp = toScreen(it); lineTo(sp.x, sp.y) }
+                val p0 = toScreen(spec.vertices[0]); moveTo(p0.x, p0.y)
+                spec.vertices.drop(1).forEach { val sp = toScreen(it); lineTo(sp.x, sp.y) }
                 close()
             }
-            drawPath(p, previewColor, style = Stroke(2f, pathEffect = dash))
+            drawPath(p, previewColor.copy(alpha = 0.08f))
+            drawPath(p, previewColor, style = Stroke(2.2f, pathEffect = strokeEffect))
+            val c0 = toScreen(spec.vertices[0])
+            val c2 = toScreen(spec.vertices[2])
+            drawDimTag(
+                label = "${"%.1f".format(spec.width)} × ${"%.1f".format(spec.height)}  ∠${"%.1f".format(spec.angleDeg)}°",
+                anchor = Offset((c0.x + c2.x) * 0.5f, min(c0.y, c2.y) - 16f),
+                textPaint = textPaint
+            )
         }
         CadTool.POLYGON -> {
-            val r = pts[0].distanceTo(cur)
-            val verts = CadGeometry.polygonVertices(pts[0], r, state.polygonSides, atan2(cur.y - pts[0].y, cur.x - pts[0].x))
+            val spec = ShapeInputController.resolvePolygon(state.shapeInputState, pts[0], cur, state.polygonSides)
+            val strokeEffect = if (state.shapeInputState.isLocked) null else dash
             val p = Path().apply {
-                val p0 = toScreen(verts[0]); moveTo(p0.x, p0.y)
-                verts.drop(1).forEach { val sp = toScreen(it); lineTo(sp.x, sp.y) }
+                val p0 = toScreen(spec.vertices[0]); moveTo(p0.x, p0.y)
+                spec.vertices.drop(1).forEach { val sp = toScreen(it); lineTo(sp.x, sp.y) }
                 close()
             }
-            drawPath(p, previewColor, style = Stroke(2f, pathEffect = dash))
+            drawPath(p, previewColor, style = Stroke(2.2f, pathEffect = strokeEffect))
+            val c = toScreen(pts[0])
+            val v0 = toScreen(spec.vertices[0])
+            drawLine(previewColor.copy(alpha = 0.5f), c, v0, 1.4f)
+            drawDimTag(
+                label = "${spec.sides} sides  R ${"%.1f".format(spec.radius)}  ∠${"%.1f".format(spec.angleDeg)}°",
+                anchor = Offset((c.x + v0.x) * 0.5f, (c.y + v0.y) * 0.5f - 14f),
+                textPaint = textPaint
+            )
         }
         CadTool.ELLIPSE -> {
+            val spec = ShapeInputController.resolveEllipse(state.shapeInputState, pts[0], cur)
             val c = toScreen(pts[0])
-            val rx = (abs(cur.x - pts[0].x) * state.viewport.zoom).toFloat().coerceAtLeast(2f)
-            val ry = (abs(cur.y - pts[0].y) * state.viewport.zoom).toFloat().coerceAtLeast(2f)
-            drawOval(previewColor, Offset(c.x - rx, c.y - ry), Size(rx * 2f, ry * 2f), style = Stroke(2f, pathEffect = dash))
+            val rx = (spec.radiusX * state.viewport.zoom).toFloat().coerceAtLeast(2f)
+            val ry = (spec.radiusY * state.viewport.zoom).toFloat().coerceAtLeast(2f)
+            val strokeEffect = if (state.shapeInputState.isLocked) null else dash
+            rotate(-spec.rotationDeg.toFloat(), pivot = c) {
+                drawOval(previewColor, Offset(c.x - rx, c.y - ry), Size(rx * 2f, ry * 2f), style = Stroke(2.2f, pathEffect = strokeEffect))
+                drawLine(previewColor.copy(alpha = 0.45f), Offset(c.x - rx, c.y), Offset(c.x + rx, c.y), 1.2f)
+                drawLine(previewColor.copy(alpha = 0.45f), Offset(c.x, c.y - ry), Offset(c.x, c.y + ry), 1.2f)
+            }
+            drawDimTag(
+                label = "Rx ${"%.1f".format(spec.radiusX)}  Ry ${"%.1f".format(spec.radiusY)}  ∠${"%.1f".format(spec.rotationDeg)}°",
+                anchor = Offset(c.x, c.y - max(rx, ry) - 16f),
+                textPaint = textPaint
+            )
         }
-        CadTool.PLINE, CadTool.SPLINE, CadTool.BOUNDARY, CadTool.MEASURE_AREA, CadTool.ARC -> {
+        CadTool.PLINE, CadTool.SPLINE, CadTool.BOUNDARY, CadTool.ARC -> {
+            val target = ShapeInputController.resolveTargetPoint(state.shapeInputState, pts.last(), cur)
+            val all = pts + target
+            val p = Path().apply {
+                val p0 = toScreen(all[0]); moveTo(p0.x, p0.y)
+                all.drop(1).forEach { val sp = toScreen(it); lineTo(sp.x, sp.y) }
+            }
+            drawPath(p, previewColor, style = Stroke(2.1f, pathEffect = if (state.shapeInputState.isLocked) null else dash))
+            val a = toScreen(pts.last()); val b = toScreen(target)
+            drawCircle(CadCyan, 4.5f, b, style = Stroke(1.6f))
+            val (d, ang) = com.example.cad.command.CommandInputController.polarFromPoints(pts.last(), target)
+            drawDimTag(
+                label = "${"%.1f".format(d)} ${state.document.unit.symbol}  ∠${"%.1f".format(ang)}°",
+                anchor = Offset((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f - 14f),
+                textPaint = textPaint
+            )
+        }
+        CadTool.MEASURE_AREA -> {
             val all = pts + cur
             val p = Path().apply {
                 val p0 = toScreen(all[0]); moveTo(p0.x, p0.y)
@@ -649,6 +738,23 @@ private fun DrawScope.drawRubberbandPreview(
     pts.forEach { pt ->
         val sp = toScreen(pt)
         drawCircle(CadCyan, 5.5f, sp)
+    }
+}
+
+private fun DrawScope.drawDimTag(
+    label: String,
+    anchor: Offset,
+    textPaint: Paint
+) {
+    textPaint.color = CadTurquoise.toArgb()
+    textPaint.textSize = 21f
+    val tw = textPaint.measureText(label)
+    val lx = (anchor.x - tw * 0.5f).coerceIn(10f, (size.width - tw - 10f).coerceAtLeast(10f))
+    val ly = anchor.y.coerceIn(28f, (size.height - 14f).coerceAtLeast(28f))
+    drawRect(CadVoidBlack.copy(alpha = 0.84f), Offset(lx - 6f, ly - 19f), Size(tw + 12f, 25f))
+    drawRect(CadTurquoise.copy(alpha = 0.45f), Offset(lx - 6f, ly - 19f), Size(tw + 12f, 25f), style = Stroke(1f))
+    drawIntoCanvas { c ->
+        c.nativeCanvas.drawText(label, lx, ly, textPaint)
     }
 }
 

@@ -86,7 +86,8 @@ data class EditorUiState(
     val lastCommandId: String? = null,
     val specialMode: SpecialCommandMode = SpecialCommandMode.NONE,
     val openLayersRequestId: Int = 0,
-    val dwgPreviewBitmap: android.graphics.Bitmap? = null
+    val dwgPreviewBitmap: android.graphics.Bitmap? = null,
+    val shapeInputState: ShapeInputState = ShapeInputState()
 )
 
 class CadEditorViewModel(
@@ -166,6 +167,8 @@ class CadEditorViewModel(
                     selectedIds = emptySet(),
                     pendingPoints = emptyList(),
                     pendingFirstEntityId = null,
+                    lastMeasurement = null,
+                    shapeInputState = ShapeInputController.reset(CadTool.SELECT, null, it.polygonSides, loaded.unit),
                     canUndo = false,
                     canRedo = false,
                     isDirty = false,
@@ -198,6 +201,8 @@ class CadEditorViewModel(
                         selectedIds = emptySet(),
                         pendingPoints = emptyList(),
                         pendingFirstEntityId = null,
+                        lastMeasurement = null,
+                        shapeInputState = ShapeInputController.reset(CadTool.SELECT, null, it.polygonSides, doc.unit),
                         canUndo = false,
                         canRedo = false,
                         isDirty = false,
@@ -229,7 +234,19 @@ class CadEditorViewModel(
     }
 
     fun clearToast() { _state.update { it.copy(toastMessage = null) } }
-    fun setMenuTab(tab: String) { _state.update { it.copy(activeMenuTab = tab) } }
+    fun setMenuTab(tab: String) {
+        _state.update { st ->
+            st.copy(
+                activeMenuTab = tab,
+                lastMeasurement = null,
+                shapeInputState = if (tab != "Draw") {
+                    ShapeInputController.reset(CadTool.SELECT, null, st.polygonSides, st.document.unit)
+                } else {
+                    st.shapeInputState
+                }
+            )
+        }
+    }
     fun dismissTextPrompt() { _state.update { it.copy(pendingTextPrompt = null, pendingPoints = emptyList()) } }
 
     fun selectTool(tool: CadTool) {
@@ -257,6 +274,13 @@ class CadEditorViewModel(
                 pendingFirstEntityId = null,
                 previewEndPoint = null,
                 lineSegmentCount = 0,
+                lastMeasurement = null,
+                shapeInputState = ShapeInputController.reset(
+                    tool = tool,
+                    anchor = null,
+                    polygonSides = it.polygonSides,
+                    unit = it.document.unit
+                ),
                 commandState = if (desc != null) CommandState.WaitingFirstPoint(tool.promptHint) else CommandState.Idle,
                 activeCommandName = desc?.name ?: if (tool != CadTool.SELECT) tool.command else null,
                 structuredHistory = commandManager.history.entries,
@@ -296,6 +320,8 @@ class CadEditorViewModel(
                         activeTool = CadTool.SELECT,
                         pendingPoints = emptyList(),
                         previewEndPoint = null,
+                        lastMeasurement = null,
+                        shapeInputState = ShapeInputController.reset(CadTool.SELECT, null, it.polygonSides, it.document.unit),
                         commandState = CommandState.WaitingFirstPoint("Specify first corner of zoom window"),
                         activeCommandName = descriptor.name,
                         structuredHistory = commandManager.history.entries,
@@ -352,6 +378,8 @@ class CadEditorViewModel(
                         specialMode = mode,
                         activeTool = CadTool.SELECT,
                         pendingPoints = emptyList(),
+                        lastMeasurement = null,
+                        shapeInputState = ShapeInputController.reset(CadTool.SELECT, null, it.polygonSides, it.document.unit),
                         commandState = CommandState.WaitingFirstPoint(prompt),
                         activeCommandName = descriptor.name,
                         structuredHistory = commandManager.history.entries,
@@ -442,6 +470,8 @@ class CadEditorViewModel(
                 commandState = lineCmd.state,
                 pendingPoints = emptyList(),
                 pendingFirstEntityId = null,
+                lastMeasurement = null,
+                shapeInputState = ShapeInputController.reset(CadTool.LINE, null, it.polygonSides, it.document.unit),
                 lineInputState = commandManager.drawingInput.inputController.state,
                 previewEndPoint = null,
                 lineSegmentCount = 0,
@@ -524,6 +554,194 @@ class CadEditorViewModel(
             it.copy(
                 lineInputState = next,
                 previewEndPoint = next.previewEndPoint
+            )
+        }
+    }
+
+    // Dynamic Shape Dimension Input Handlers (all Draw tools except LINE)
+    fun onShapeFieldChanged(field: ShapeField, raw: String) {
+        _state.update { st ->
+            val updated = ShapeInputController.updateField(st.shapeInputState, field, raw)
+            val nextSides = if (field == ShapeField.SIDES) {
+                updated.sidesText.toIntOrNull()?.coerceIn(3, 24) ?: st.polygonSides
+            } else {
+                st.polygonSides
+            }
+            st.copy(
+                shapeInputState = updated,
+                polygonSides = nextSides
+            )
+        }
+    }
+
+    fun onShapeUnlockAll() {
+        _state.update { st ->
+            val unlocked = ShapeInputController.unlockAll(st.shapeInputState)
+            val synced = ShapeInputController.syncFromCursor(
+                current = unlocked,
+                tool = st.activeTool,
+                anchor = st.pendingPoints.lastOrNull(),
+                cursor = st.cursorWorld,
+                polygonSides = st.polygonSides,
+                unit = st.document.unit
+            )
+            st.copy(shapeInputState = synced)
+        }
+    }
+
+    fun onApplyShapeInput() {
+        val st = _state.value
+        val doc = st.document
+        if (doc.isReadOnlyDwgStub) {
+            _state.update { it.copy(toastMessage = "DWG inspection mode — Save/Convert to DXF for editing") }
+            return
+        }
+        val tool = st.activeTool
+        val pts = st.pendingPoints
+        val layer = doc.currentLayerName
+        val sState = st.shapeInputState
+
+        if (tool == CadTool.POINT) {
+            val target = ShapeInputController.resolveTargetPoint(sState, null, st.cursorWorld)
+            pushDocument(doc.copy(entities = doc.entities + PointEntity(layerName = layer, position = target)), "POINT ${fmt(target)}")
+            _state.update {
+                it.copy(shapeInputState = ShapeInputController.reset(tool, null, it.polygonSides, doc.unit))
+            }
+            return
+        }
+
+        if (pts.isEmpty()) {
+            val firstPt = ShapeInputController.resolveTargetPoint(sState, null, st.cursorWorld)
+            _state.update {
+                it.copy(
+                    pendingPoints = listOf(firstPt),
+                    shapeInputState = ShapeInputController.syncFromCursor(
+                        current = it.shapeInputState.copy(
+                            anchor = firstPt,
+                            lockedFields = it.shapeInputState.lockedFields - ShapeField.X - ShapeField.Y
+                        ),
+                        tool = tool,
+                        anchor = firstPt,
+                        cursor = firstPt,
+                        polygonSides = it.polygonSides,
+                        unit = doc.unit
+                    )
+                )
+            }
+            return
+        }
+
+        when (tool) {
+            CadTool.RECTANGLE -> {
+                val spec = ShapeInputController.resolveRectangleParams(sState, pts[0], st.cursorWorld)
+                if (spec.width < 1e-3 || spec.height < 1e-3) {
+                    _state.update { it.copy(shapeInputState = sState.copy(validationError = "Width and height must be > 0")) }
+                    return
+                }
+                val e = PolylineEntity(layerName = layer, vertices = spec.vertices, isClosed = true)
+                pushDocument(
+                    doc.copy(entities = doc.entities + e),
+                    "RECTANGLE ${"%.1f".format(spec.width)}×${"%.1f".format(spec.height)} ∠${"%.1f".format(spec.angleDeg)}°"
+                )
+                resetPendingShapeState(tool, doc.unit)
+            }
+            CadTool.HATCH -> {
+                val spec = ShapeInputController.resolveRectangleParams(sState, pts[0], st.cursorWorld)
+                if (spec.width < 1e-3 || spec.height < 1e-3) {
+                    _state.update { it.copy(shapeInputState = sState.copy(validationError = "Width and height must be > 0")) }
+                    return
+                }
+                val h = HatchEntity(layerName = "HATCH", boundary = spec.vertices, pattern = st.hatchPattern)
+                pushDocument(doc.copy(entities = doc.entities + h), "HATCH (${st.hatchPattern.label}) ${"%.1f".format(spec.width)}×${"%.1f".format(spec.height)}")
+                resetPendingShapeState(tool, doc.unit)
+            }
+            CadTool.CIRCLE -> {
+                val (r, ang) = ShapeInputController.resolveCircle(sState, pts[0], st.cursorWorld)
+                if (r < 1e-3) {
+                    _state.update { it.copy(shapeInputState = sState.copy(validationError = "Radius must be > 0")) }
+                    return
+                }
+                val e = CircleEntity(layerName = layer, center = pts[0], radius = r)
+                pushDocument(doc.copy(entities = doc.entities + e), "CIRCLE R=${"%.2f".format(r)} (Ø${"%.2f".format(r * 2)}) ∠${"%.1f".format(ang)}°")
+                resetPendingShapeState(tool, doc.unit)
+            }
+            CadTool.POLYGON -> {
+                val spec = ShapeInputController.resolvePolygon(sState, pts[0], st.cursorWorld, st.polygonSides)
+                if (spec.radius < 1e-3) {
+                    _state.update { it.copy(shapeInputState = sState.copy(validationError = "Radius must be > 0")) }
+                    return
+                }
+                val e = PolylineEntity(layerName = layer, vertices = spec.vertices, isClosed = true)
+                pushDocument(doc.copy(entities = doc.entities + e), "POLYGON ${spec.sides}-sided R=${"%.1f".format(spec.radius)} ∠${"%.1f".format(spec.angleDeg)}°")
+                resetPendingShapeState(tool, doc.unit)
+            }
+            CadTool.ELLIPSE -> {
+                val spec = ShapeInputController.resolveEllipse(sState, pts[0], st.cursorWorld)
+                if (spec.radiusX < 1e-3 || spec.radiusY < 1e-3) {
+                    _state.update { it.copy(shapeInputState = sState.copy(validationError = "Major & Minor radii must be > 0")) }
+                    return
+                }
+                val e = EllipseEntity(layerName = layer, center = pts[0], radiusX = spec.radiusX, radiusY = spec.radiusY, rotationDeg = spec.rotationDeg)
+                pushDocument(doc.copy(entities = doc.entities + e), "ELLIPSE Rx=${"%.1f".format(spec.radiusX)} Ry=${"%.1f".format(spec.radiusY)} ∠${"%.1f".format(spec.rotationDeg)}°")
+                resetPendingShapeState(tool, doc.unit)
+            }
+            CadTool.DONUT -> {
+                val spec = ShapeInputController.resolveDonut(sState, pts[0], st.cursorWorld)
+                if (!spec.isValid) {
+                    _state.update { it.copy(shapeInputState = sState.copy(validationError = "Inner must be smaller than outer")) }
+                    return
+                }
+                val e = DonutEntity(layerName = layer, center = pts[0], innerRadius = spec.innerRadius, outerRadius = spec.outerRadius)
+                pushDocument(doc.copy(entities = doc.entities + e), "DONUT ID=${"%.1f".format(spec.innerRadius * 2)} OD=${"%.1f".format(spec.outerRadius * 2)}")
+                resetPendingShapeState(tool, doc.unit)
+            }
+            CadTool.RAY, CadTool.XLINE -> {
+                val target = ShapeInputController.resolveTargetPoint(sState, pts[0], st.cursorWorld)
+                val dir = (target - pts[0]).normalized()
+                if (dir.length() < 0.5) {
+                    _state.update { it.copy(shapeInputState = sState.copy(validationError = "Specify a direction length > 0")) }
+                    return
+                }
+                val e = RayEntity(layerName = layer, origin = pts[0], direction = dir, isInfiniteBothWays = tool == CadTool.XLINE)
+                pushDocument(doc.copy(entities = doc.entities + e), "${tool.command} ∠${sState.angleText}° created")
+                resetPendingShapeState(tool, doc.unit)
+            }
+            CadTool.ARC -> {
+                val target = ShapeInputController.resolveTargetPoint(sState, pts.last(), st.cursorWorld)
+                if (pts.size < 2) {
+                    _state.update {
+                        it.copy(
+                            pendingPoints = pts + target,
+                            shapeInputState = ShapeInputController.reset(tool, target, it.polygonSides, doc.unit)
+                        )
+                    }
+                } else {
+                    val arc = CadGeometry.arcFromThreePoints(pts[0], pts[1], target)
+                    if (arc != null) {
+                        pushDocument(doc.copy(entities = doc.entities + arc.copy(layerName = layer)), "ARC R=${"%.2f".format(arc.radius)}")
+                    } else log("ARC: points are collinear.")
+                    resetPendingShapeState(tool, doc.unit)
+                }
+            }
+            CadTool.PLINE, CadTool.SPLINE, CadTool.BOUNDARY -> {
+                val target = ShapeInputController.resolveTargetPoint(sState, pts.last(), st.cursorWorld)
+                _state.update {
+                    it.copy(
+                        pendingPoints = it.pendingPoints + target,
+                        shapeInputState = ShapeInputController.reset(tool, target, it.polygonSides, doc.unit)
+                    )
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun resetPendingShapeState(tool: CadTool, unit: CadUnit) {
+        _state.update {
+            it.copy(
+                pendingPoints = emptyList(),
+                lastMeasurement = null,
+                shapeInputState = ShapeInputController.reset(tool, null, it.polygonSides, unit)
             )
         }
     }
@@ -622,12 +840,25 @@ class CadEditorViewModel(
             pickRadiusWorld = pickRadiusWorld,
             isLineCommandActive = st.activeTool == CadTool.LINE
         )
+        val nextShapeInput = if (st.activeTool.category == ToolCategory.DRAW && st.activeTool != CadTool.LINE) {
+            ShapeInputController.syncFromCursor(
+                current = st.shapeInputState,
+                tool = st.activeTool,
+                anchor = anchor,
+                cursor = update.snappedPoint,
+                polygonSides = st.polygonSides,
+                unit = st.document.unit
+            )
+        } else {
+            st.shapeInputState
+        }
         _state.update {
             it.copy(
                 cursorWorld = update.snappedPoint,
                 activeOsnap = update.osnapResult,
                 previewEndPoint = update.previewEndPoint,
-                lineInputState = if (st.activeTool == CadTool.LINE) update.lineInputState else it.lineInputState
+                lineInputState = if (st.activeTool == CadTool.LINE) update.lineInputState else it.lineInputState,
+                shapeInputState = nextShapeInput
             )
         }
     }
@@ -811,102 +1042,186 @@ class CadEditorViewModel(
                 }
             }
             CadTool.PLINE, CadTool.SPLINE, CadTool.BOUNDARY -> {
-                _state.update { it.copy(pendingPoints = it.pendingPoints + pt) }
+                val target = if (pts.isEmpty()) pt else ShapeInputController.resolveTargetPoint(st.shapeInputState, pts.last(), pt)
+                _state.update {
+                    it.copy(
+                        pendingPoints = it.pendingPoints + target,
+                        lastMeasurement = null,
+                        shapeInputState = ShapeInputController.reset(st.activeTool, target, it.polygonSides, doc.unit)
+                    )
+                }
             }
             CadTool.CIRCLE -> {
                 if (pts.isEmpty()) {
-                    _state.update { it.copy(pendingPoints = listOf(pt)) }
+                    _state.update {
+                        it.copy(
+                            pendingPoints = listOf(pt),
+                            lastMeasurement = null,
+                            shapeInputState = ShapeInputController.syncFromCursor(
+                                ShapeInputController.reset(CadTool.CIRCLE, pt, it.polygonSides, doc.unit)
+                                    .copy(lockedFields = it.shapeInputState.lockedFields, radiusText = it.shapeInputState.radiusText, diameterText = it.shapeInputState.diameterText, angleText = it.shapeInputState.angleText),
+                                CadTool.CIRCLE, pt, pt, it.polygonSides, doc.unit
+                            )
+                        )
+                    }
                 } else {
-                    val r = pts[0].distanceTo(pt).coerceAtLeast(1.0)
+                    val (resolvedR, resolvedAng) = ShapeInputController.resolveCircle(st.shapeInputState, pts[0], pt)
+                    val r = resolvedR.coerceAtLeast(1.0)
                     val e = CircleEntity(layerName = layer, center = pts[0], radius = r)
-                    pushDocument(doc.copy(entities = doc.entities + e), "CIRCLE R=${"%.2f".format(r)}")
-                    _state.update { it.copy(pendingPoints = emptyList()) }
+                    pushDocument(doc.copy(entities = doc.entities + e), "CIRCLE R=${"%.2f".format(r)} ∠${"%.1f".format(resolvedAng)}°")
+                    resetPendingShapeState(CadTool.CIRCLE, doc.unit)
                 }
             }
             CadTool.ARC -> {
+                val target = if (pts.isEmpty()) pt else ShapeInputController.resolveTargetPoint(st.shapeInputState, pts.last(), pt)
                 if (pts.size < 2) {
-                    _state.update { it.copy(pendingPoints = pts + pt) }
+                    _state.update {
+                        it.copy(
+                            pendingPoints = pts + target,
+                            lastMeasurement = null,
+                            shapeInputState = ShapeInputController.reset(CadTool.ARC, target, it.polygonSides, doc.unit)
+                        )
+                    }
                 } else {
-                    val arc = CadGeometry.arcFromThreePoints(pts[0], pts[1], pt)
+                    val arc = CadGeometry.arcFromThreePoints(pts[0], pts[1], target)
                     if (arc != null) {
                         pushDocument(doc.copy(entities = doc.entities + arc.copy(layerName = layer)), "ARC R=${"%.2f".format(arc.radius)}")
                     } else log("ARC: points are collinear.")
-                    _state.update { it.copy(pendingPoints = emptyList()) }
+                    resetPendingShapeState(CadTool.ARC, doc.unit)
                 }
             }
             CadTool.RECTANGLE -> {
                 if (pts.isEmpty()) {
-                    _state.update { it.copy(pendingPoints = listOf(pt)) }
+                    _state.update {
+                        it.copy(
+                            pendingPoints = listOf(pt),
+                            lastMeasurement = null,
+                            shapeInputState = ShapeInputController.syncFromCursor(
+                                it.shapeInputState.copy(anchor = pt),
+                                CadTool.RECTANGLE, pt, pt, it.polygonSides, doc.unit
+                            )
+                        )
+                    }
                 } else {
-                    val verts = CadGeometry.rectangleVertices(pts[0], pt)
-                    val e = PolylineEntity(layerName = layer, vertices = verts, isClosed = true)
-                    pushDocument(doc.copy(entities = doc.entities + e), "RECTANGLE ${"%.1f".format(abs(pt.x - pts[0].x))}×${"%.1f".format(abs(pt.y - pts[0].y))}")
-                    _state.update { it.copy(pendingPoints = emptyList()) }
+                    val spec = ShapeInputController.resolveRectangleParams(st.shapeInputState, pts[0], pt)
+                    val e = PolylineEntity(layerName = layer, vertices = spec.vertices, isClosed = true)
+                    pushDocument(doc.copy(entities = doc.entities + e), "RECTANGLE ${"%.1f".format(spec.width)}×${"%.1f".format(spec.height)} ∠${"%.1f".format(spec.angleDeg)}°")
+                    resetPendingShapeState(CadTool.RECTANGLE, doc.unit)
                 }
             }
             CadTool.POLYGON -> {
                 if (pts.isEmpty()) {
-                    _state.update { it.copy(pendingPoints = listOf(pt)) }
+                    _state.update {
+                        it.copy(
+                            pendingPoints = listOf(pt),
+                            lastMeasurement = null,
+                            shapeInputState = ShapeInputController.syncFromCursor(
+                                it.shapeInputState.copy(anchor = pt),
+                                CadTool.POLYGON, pt, pt, it.polygonSides, doc.unit
+                            )
+                        )
+                    }
                 } else {
-                    val r = pts[0].distanceTo(pt).coerceAtLeast(2.0)
-                    val angle = atan2(pt.y - pts[0].y, pt.x - pts[0].x)
-                    val verts = CadGeometry.polygonVertices(pts[0], r, st.polygonSides, angle)
+                    val spec = ShapeInputController.resolvePolygon(st.shapeInputState, pts[0], pt, st.polygonSides)
+                    val r = spec.radius.coerceAtLeast(2.0)
+                    val verts = ShapeInputController.buildPolygonVertices(pts[0], r, spec.sides, spec.angleDeg)
                     val e = PolylineEntity(layerName = layer, vertices = verts, isClosed = true)
-                    pushDocument(doc.copy(entities = doc.entities + e), "POLYGON ${st.polygonSides}-sided R=${"%.1f".format(r)}")
-                    _state.update { it.copy(pendingPoints = emptyList()) }
+                    pushDocument(doc.copy(entities = doc.entities + e), "POLYGON ${spec.sides}-sided R=${"%.1f".format(r)} ∠${"%.1f".format(spec.angleDeg)}°")
+                    resetPendingShapeState(CadTool.POLYGON, doc.unit)
                 }
             }
             CadTool.ELLIPSE -> {
                 if (pts.isEmpty()) {
-                    _state.update { it.copy(pendingPoints = listOf(pt)) }
+                    _state.update {
+                        it.copy(
+                            pendingPoints = listOf(pt),
+                            lastMeasurement = null,
+                            shapeInputState = ShapeInputController.syncFromCursor(
+                                it.shapeInputState.copy(anchor = pt),
+                                CadTool.ELLIPSE, pt, pt, it.polygonSides, doc.unit
+                            )
+                        )
+                    }
                 } else {
-                    val rx = abs(pt.x - pts[0].x).coerceAtLeast(2.0)
-                    val ry = abs(pt.y - pts[0].y).coerceAtLeast(2.0)
-                    val e = EllipseEntity(layerName = layer, center = pts[0], radiusX = rx, radiusY = ry)
-                    pushDocument(doc.copy(entities = doc.entities + e), "ELLIPSE Rx=${"%.1f".format(rx)} Ry=${"%.1f".format(ry)}")
-                    _state.update { it.copy(pendingPoints = emptyList()) }
+                    val spec = ShapeInputController.resolveEllipse(st.shapeInputState, pts[0], pt)
+                    val rx = spec.radiusX.coerceAtLeast(2.0)
+                    val ry = spec.radiusY.coerceAtLeast(2.0)
+                    val e = EllipseEntity(layerName = layer, center = pts[0], radiusX = rx, radiusY = ry, rotationDeg = spec.rotationDeg)
+                    pushDocument(doc.copy(entities = doc.entities + e), "ELLIPSE Rx=${"%.1f".format(rx)} Ry=${"%.1f".format(ry)} ∠${"%.1f".format(spec.rotationDeg)}°")
+                    resetPendingShapeState(CadTool.ELLIPSE, doc.unit)
                 }
             }
             CadTool.POINT -> {
-                pushDocument(doc.copy(entities = doc.entities + PointEntity(layerName = layer, position = pt)), "POINT ${fmt(pt)}")
+                val target = ShapeInputController.resolveTargetPoint(st.shapeInputState, null, pt)
+                pushDocument(doc.copy(entities = doc.entities + PointEntity(layerName = layer, position = target)), "POINT ${fmt(target)}")
+                resetPendingShapeState(CadTool.POINT, doc.unit)
             }
             CadTool.RAY, CadTool.XLINE -> {
                 if (pts.isEmpty()) {
-                    _state.update { it.copy(pendingPoints = listOf(pt)) }
+                    _state.update {
+                        it.copy(
+                            pendingPoints = listOf(pt),
+                            lastMeasurement = null,
+                            shapeInputState = ShapeInputController.syncFromCursor(
+                                it.shapeInputState.copy(anchor = pt),
+                                st.activeTool, pt, pt, it.polygonSides, doc.unit
+                            )
+                        )
+                    }
                 } else {
-                    val dir = (pt - pts[0]).normalized()
+                    val target = ShapeInputController.resolveTargetPoint(st.shapeInputState, pts[0], pt)
+                    val dir = (target - pts[0]).normalized()
                     if (dir.length() > 0.5) {
                         val e = RayEntity(layerName = layer, origin = pts[0], direction = dir, isInfiniteBothWays = st.activeTool == CadTool.XLINE)
                         pushDocument(doc.copy(entities = doc.entities + e), "${st.activeTool.command} created")
                     }
-                    _state.update { it.copy(pendingPoints = emptyList()) }
+                    resetPendingShapeState(st.activeTool, doc.unit)
                 }
             }
             CadTool.DONUT -> {
                 if (pts.isEmpty()) {
-                    _state.update { it.copy(pendingPoints = listOf(pt)) }
+                    _state.update {
+                        it.copy(
+                            pendingPoints = listOf(pt),
+                            lastMeasurement = null,
+                            shapeInputState = ShapeInputController.syncFromCursor(
+                                it.shapeInputState.copy(anchor = pt),
+                                CadTool.DONUT, pt, pt, it.polygonSides, doc.unit
+                            )
+                        )
+                    }
                 } else {
-                    val outer = pts[0].distanceTo(pt).coerceAtLeast(4.0)
-                    val inner = (outer * 0.55).coerceAtLeast(1.0)
+                    val spec = ShapeInputController.resolveDonut(st.shapeInputState, pts[0], pt)
+                    val outer = spec.outerRadius.coerceAtLeast(4.0)
+                    val inner = if (spec.innerRadius in 0.1..(outer - 0.5)) spec.innerRadius else (outer * 0.55).coerceAtLeast(1.0)
                     val e = DonutEntity(layerName = layer, center = pts[0], innerRadius = inner, outerRadius = outer)
                     pushDocument(doc.copy(entities = doc.entities + e), "DONUT ID=${"%.1f".format(inner * 2)} OD=${"%.1f".format(outer * 2)}")
-                    _state.update { it.copy(pendingPoints = emptyList()) }
+                    resetPendingShapeState(CadTool.DONUT, doc.unit)
                 }
             }
             CadTool.HATCH -> {
                 // Tap inside an existing closed polyline/circle, or 2-corner box hatch
                 val closedPoly = doc.entities.filterIsInstance<PolylineEntity>()
                     .firstOrNull { it.isClosed && CadGeometry.pointInPolygon(pt, it.vertices) }
-                if (closedPoly != null) {
+                if (closedPoly != null && pts.isEmpty()) {
                     val h = HatchEntity(layerName = "HATCH", boundary = closedPoly.vertices, pattern = st.hatchPattern)
                     pushDocument(doc.copy(entities = doc.entities + h), "HATCH (${st.hatchPattern.label}) applied")
                 } else if (pts.isEmpty()) {
-                    _state.update { it.copy(pendingPoints = listOf(pt)) }
+                    _state.update {
+                        it.copy(
+                            pendingPoints = listOf(pt),
+                            lastMeasurement = null,
+                            shapeInputState = ShapeInputController.syncFromCursor(
+                                it.shapeInputState.copy(anchor = pt),
+                                CadTool.HATCH, pt, pt, it.polygonSides, doc.unit
+                            )
+                        )
+                    }
                 } else {
-                    val verts = CadGeometry.rectangleVertices(pts[0], pt)
-                    val h = HatchEntity(layerName = "HATCH", boundary = verts, pattern = st.hatchPattern)
+                    val spec = ShapeInputController.resolveRectangleParams(st.shapeInputState, pts[0], pt)
+                    val h = HatchEntity(layerName = "HATCH", boundary = spec.vertices, pattern = st.hatchPattern)
                     pushDocument(doc.copy(entities = doc.entities + h), "HATCH (${st.hatchPattern.label}) box")
-                    _state.update { it.copy(pendingPoints = emptyList()) }
+                    resetPendingShapeState(CadTool.HATCH, doc.unit)
                 }
             }
 
@@ -1241,6 +1556,8 @@ class CadEditorViewModel(
                 pendingPoints = emptyList(),
                 pendingFirstEntityId = null,
                 previewEndPoint = null,
+                lastMeasurement = null,
+                shapeInputState = ShapeInputController.reset(it.activeTool, null, it.polygonSides, it.document.unit),
                 specialMode = SpecialCommandMode.NONE,
                 commandState = CommandState.Idle,
                 activeCommandName = null
@@ -1259,6 +1576,8 @@ class CadEditorViewModel(
                 pendingTextPrompt = null,
                 previewEndPoint = null,
                 lineSegmentCount = 0,
+                lastMeasurement = null,
+                shapeInputState = ShapeInputController.reset(CadTool.SELECT, null, it.polygonSides, it.document.unit),
                 activeTool = CadTool.SELECT,
                 specialMode = SpecialCommandMode.NONE,
                 commandState = CommandState.Idle,
@@ -1491,7 +1810,15 @@ class CadEditorViewModel(
     }
 
     fun setHatchPattern(p: HatchPattern) { _state.update { it.copy(hatchPattern = p) } }
-    fun setPolygonSides(n: Int) { _state.update { it.copy(polygonSides = n.coerceIn(3, 24)) } }
+    fun setPolygonSides(n: Int) {
+        val clamped = n.coerceIn(3, 24)
+        _state.update {
+            it.copy(
+                polygonSides = clamped,
+                shapeInputState = it.shapeInputState.copy(sidesText = clamped.toString())
+            )
+        }
+    }
     fun setFilletRadius(r: Double) { _state.update { it.copy(filletRadius = r.coerceAtLeast(0.0)) } }
     fun setOffsetDistance(d: Double) { _state.update { it.copy(offsetDist = d.coerceAtLeast(0.5)) } }
 

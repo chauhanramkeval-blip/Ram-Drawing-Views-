@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,8 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +33,7 @@ import java.util.Locale
  * Prevents any text clipping/overflow, renders extracted PNG/BMP preview thumbnails when available,
  * and provides a direct SAF action to open a DXF file instead.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DwgBinaryInspectorView(
     fileName: String,
@@ -42,6 +43,7 @@ fun DwgBinaryInspectorView(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showConvertGuide by remember { mutableStateOf(false) }
     val imageBitmap = remember(previewBitmap) { previewBitmap?.asImageBitmap() }
     val sizeText = remember(header?.fileSizeBytes) { formatDwgByteSize(header?.fileSizeBytes ?: 0L) }
     val previewLabel = remember(header, previewBitmap) {
@@ -122,11 +124,13 @@ fun DwgBinaryInspectorView(
                             Surface(
                                 color = if (header.isSupportedBinary) CadCyanContainer else CadCoralContainer,
                                 shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier.border(
-                                    1.dp,
-                                    if (header.isSupportedBinary) CadCyan.copy(alpha = 0.6f) else CadCoral,
-                                    RoundedCornerShape(6.dp)
-                                )
+                                modifier = Modifier
+                                    .wrapContentWidth(unbounded = true)
+                                    .border(
+                                        1.dp,
+                                        if (header.isSupportedBinary) CadCyan.copy(alpha = 0.6f) else CadCoral,
+                                        RoundedCornerShape(6.dp)
+                                    )
                             ) {
                                 Text(
                                     text = header.signature,
@@ -134,6 +138,8 @@ fun DwgBinaryInspectorView(
                                         color = if (header.isSupportedBinary) CadCyan else CadCoral,
                                         fontWeight = FontWeight.Bold
                                     ),
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
@@ -297,62 +303,148 @@ fun DwgBinaryInspectorView(
                 Text("Back to Drawings")
             }
 
-            // Helpful AC1032 Conversion Guide
+            // Compact Conversion Help Card (opens expandable bottom sheet with exact steps)
             Surface(
-                color = CadAmberContainer.copy(alpha = 0.55f),
+                color = CadAmberContainer.copy(alpha = 0.48f),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, CadAmber.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                    .border(1.dp, CadAmber.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    .clickable { showConvertGuide = true }
                     .testTag("dwg_convert_guide_card")
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.Top
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Icon(
                         Icons.Outlined.Info,
-                        contentDescription = "Conversion instructions",
+                        contentDescription = "Conversion help",
                         tint = CadAmber,
                         modifier = Modifier.size(20.dp)
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "How to Edit This AC1032 DWG File",
+                            text = "How to Convert to DXF",
                             style = MaterialTheme.typography.labelLarge,
                             color = CadAmber,
                             fontWeight = FontWeight.Bold,
-                            softWrap = true
+                            maxLines = 1
                         )
                         Text(
-                            text = "Full vector editing of proprietary binary .dwg files requires a licensed native SDK (ODA Drawings SDK). To edit this drawing natively in Ram Drawing:",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CadTextPrimary,
-                            softWrap = true
-                        )
-                        Text(
-                            text = "• ODA File Converter (Free): Select your folder, choose Output Version \"2018 ASCII DXF\" (or R2010 DXF), and click Convert.",
+                            text = "Tap for ODA File Converter & AutoCAD SAVEAS steps",
                             style = MaterialTheme.typography.bodySmall,
                             color = CadTextSecondary,
-                            softWrap = true
-                        )
-                        Text(
-                            text = "• AutoCAD / DraftSight: Open the .dwg file, run SAVEAS, and choose \"AutoCAD 2018 DXF (*.dxf)\" or \"2010 DXF\".",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CadTextSecondary,
-                            softWrap = true
-                        )
-                        Text(
-                            text = "• Then tap \"Open DXF File Instead\" above to view, edit, dimension, and export it natively.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CadTurquoise,
                             softWrap = true
                         )
                     }
+                    Icon(
+                        Icons.Outlined.ChevronRight,
+                        contentDescription = "Open conversion guide",
+                        tint = CadAmber,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
+            }
+        }
+    }
+
+    if (showConvertGuide) {
+        ModalBottomSheet(
+            onDismissRequest = { showConvertGuide = false },
+            containerColor = CadCharcoal,
+            contentColor = CadTextPrimary,
+            dragHandle = { BottomSheetDefaults.DragHandle(color = CadBorder) },
+            modifier = Modifier.testTag("dwg_convert_guide_sheet")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Outlined.SwapHoriz, "Convert DWG", tint = CadAmber, modifier = Modifier.size(22.dp))
+                    Text(
+                        text = "Convert ${header?.signature ?: "DWG"} to DXF",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = CadAmber,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Text(
+                    text = "Native editing of proprietary binary .dwg files requires a licensed ODA Drawings SDK. Convert your file to DXF for full vector editing in Ram Drawing:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CadTextSecondary,
+                    softWrap = true
+                )
+
+                ConvertStepCard(
+                    title = "Option 1 — ODA File Converter (Free)",
+                    steps = listOf(
+                        "1. Open ODA File Converter on desktop.",
+                        "2. Set Input Folder to the directory containing your .dwg file and choose an Output Folder.",
+                        "3. Select Output Version: 2018 ASCII DXF (or R2010 DXF).",
+                        "4. Click Start to convert cleanly without losing layers or geometry."
+                    )
+                )
+
+                ConvertStepCard(
+                    title = "Option 2 — AutoCAD / DraftSight SAVEAS",
+                    steps = listOf(
+                        "1. Open the .dwg drawing in AutoCAD or DraftSight.",
+                        "2. Type SAVEAS and press Enter.",
+                        "3. Choose Files of type: AutoCAD 2018 DXF (*.dxf) or AutoCAD 2010 DXF (*.dxf).",
+                        "4. Save and transfer the .dxf file to your Android device."
+                    )
+                )
+
+                Button(
+                    onClick = {
+                        showConvertGuide = false
+                        onOpenDxfInstead()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CadCyan, contentColor = CadVoidBlack),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("guide_open_dxf_button")
+                ) {
+                    Icon(Icons.Outlined.FolderOpen, "Open DXF", modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Open DXF File Instead", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConvertStepCard(title: String, steps: List<String>) {
+    Surface(
+        color = CadSurface,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, CadBorder, RoundedCornerShape(10.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(title, style = MaterialTheme.typography.labelLarge, color = CadTurquoise, fontWeight = FontWeight.SemiBold)
+            steps.forEach { step ->
+                Text(step, style = MaterialTheme.typography.bodySmall, color = CadTextPrimary, softWrap = true)
             }
         }
     }
