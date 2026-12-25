@@ -15,21 +15,39 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  GRADLE_OPTS: >-
+    -Dorg.gradle.daemon=false
+    -Dorg.gradle.internal.http.connectionTimeout=120000
+    -Dorg.gradle.internal.http.socketTimeout=120000
+    -Dorg.gradle.internal.repository.max.retries=5
+    -Dorg.gradle.internal.repository.initial.backoff=1000
+    -Dorg.gradle.internal.repository.max.backoff=10000
+
 jobs:
   build-and-test:
     name: Test & Build APKs
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17 (Temurin)
+      - name: Set up JDK 21 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept SDK licenses & install API 37 platform
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platform-tools" "platforms;android-36" "platforms;android-37" || \
+            sdkmanager --install "platform-tools" "platforms;android-36" || true
 
       - name: Set up Gradle caching
         uses: gradle/actions/setup-gradle@v4
@@ -57,10 +75,20 @@ jobs:
 
       - name: Step 1 - Run unit tests
         id: unit_tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+        run: |
+          set -o pipefail
+          run_tests() {
+            ./gradlew :app:testDebugUnitTest --no-daemon --warning-mode=summary 2>&1 | tee "$RUNNER_TEMP/unit-test-build.log"
+          }
+          if ! run_tests; then
+            echo "::warning::First test run failed; retrying once with refreshed Gradle metadata..."
+            ./gradlew :app:testDebugUnitTest --no-daemon --refresh-dependencies --warning-mode=summary 2>&1 | tee "$RUNNER_TEMP/unit-test-build.log"
+          fi
 
       - name: Step 2 - Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleDebug --no-daemon --warning-mode=summary 2>&1 | tee "$RUNNER_TEMP/debug-build.log"
 
       - name: Step 3 - Build Release APK
         env:
@@ -68,13 +96,14 @@ jobs:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
+          set -o pipefail
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
             echo "Signing release APK with GitHub Secrets..."
             echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release-upload.jks"
             KEYSTORE_PATH="$RUNNER_TEMP/release-upload.jks" \
             STORE_PASSWORD="$RELEASE_STORE_PASSWORD" \
             KEY_PASSWORD="$RELEASE_KEY_PASSWORD" \
-            ./gradlew assembleRelease --stacktrace
+            ./gradlew :app:assembleRelease --no-daemon --warning-mode=summary 2>&1 | tee "$RUNNER_TEMP/release-build.log"
             echo "RELEASE_SIGNED=true" >> "$GITHUB_ENV"
           else
             echo "::notice::RELEASE_* secrets not set; building CI-signed release APK without production key."
@@ -90,7 +119,7 @@ jobs:
             KEYSTORE_PATH="$RUNNER_TEMP/ci-temp-release.jks" \
             STORE_PASSWORD="ci-temp-pass" \
             KEY_PASSWORD="ci-temp-pass" \
-            ./gradlew assembleRelease --stacktrace
+            ./gradlew :app:assembleRelease --no-daemon --warning-mode=summary 2>&1 | tee "$RUNNER_TEMP/release-build.log"
             echo "RELEASE_SIGNED=false" >> "$GITHUB_ENV"
           fi
 
@@ -110,7 +139,18 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Step 5 - Upload unit test reports on failure
+      - name: Print failure summary
+        if: failure()
+        run: |
+          echo "=== FAILURE SUMMARY ==="
+          for f in "$RUNNER_TEMP/unit-test-build.log" "$RUNNER_TEMP/debug-build.log" "$RUNNER_TEMP/release-build.log"; do
+            if [ -f "$f" ]; then
+              echo "--- $f ---"
+              grep -E "(FAILURE:|Could not |ERROR:|Exception:|FAILED|Caused by:)" "$f" | head -n 40 || tail -n 40 "$f"
+            fi
+          done
+
+      - name: Step 5 - Upload unit test & failure logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -118,5 +158,6 @@ jobs:
           path: |
             app/build/reports/tests/testDebugUnitTest/
             app/build/test-results/testDebugUnitTest/
+            ${{ runner.temp }}/*.log
           if-no-files-found: ignore
           retention-days: 14
