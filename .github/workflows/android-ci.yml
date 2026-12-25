@@ -1,0 +1,122 @@
+name: Android CI/CD
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Test & Build APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Ensure debug keystore exists for signingConfig
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Step 1 - Run unit tests
+        id: unit_tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Step 2 - Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Step 3 - Build Release APK
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            echo "Signing release APK with GitHub Secrets..."
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release-upload.jks"
+            KEYSTORE_PATH="$RUNNER_TEMP/release-upload.jks" \
+            STORE_PASSWORD="$RELEASE_STORE_PASSWORD" \
+            KEY_PASSWORD="$RELEASE_KEY_PASSWORD" \
+            ./gradlew assembleRelease --stacktrace
+            echo "RELEASE_SIGNED=true" >> "$GITHUB_ENV"
+          else
+            echo "::notice::RELEASE_* secrets not set; building CI-signed release APK without production key."
+            keytool -genkeypair -v \
+              -keystore "$RUNNER_TEMP/ci-temp-release.jks" \
+              -storepass ci-temp-pass \
+              -alias upload \
+              -keypass ci-temp-pass \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 365 \
+              -dname "CN=CI Build,O=DWGPro,C=US"
+            KEYSTORE_PATH="$RUNNER_TEMP/ci-temp-release.jks" \
+            STORE_PASSWORD="ci-temp-pass" \
+            KEY_PASSWORD="ci-temp-pass" \
+            ./gradlew assembleRelease --stacktrace
+            echo "RELEASE_SIGNED=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Step 4a - Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dwg-pro-editor-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Step 4b - Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.RELEASE_SIGNED == 'true' && 'dwg-pro-editor-release-signed-apk' || 'dwg-pro-editor-release-ci-apk' }}
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Step 5 - Upload unit test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 14

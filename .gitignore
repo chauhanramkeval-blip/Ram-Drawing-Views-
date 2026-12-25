@@ -1,19 +1,55 @@
-*.iml
-.gradle
-.kotlin
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+
+# Files for the ART/Dalvik VM
+*.dex
+
+# Java class files
+*.class
+
+# Generated files
+bin/
+gen/
+out/
+build/
+app/build/
+.build-outputs/
+
+# Gradle files
+.gradle/
+.kotlin/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local configuration & secrets
 local.properties
 .env
+*.env.local
+
+# Keystores & signing credentials (NEVER commit private keys)
+*.jks
+*.keystore
+*.p12
+*.pfx
 debug.keystore
+debug.keystore.base64
+
+# Android Studio / IntelliJ IDEA
+*.iml
+.idea/
+misc.xml
+deploymentTargetDropDown.xml
+render.experimental.xml
+captures/
+
+# External native build & caches
+.externalNativeBuild/
+.cxx/
+
+# OS & preview artifacts
+.DS_Store
+Thumbs.db
 .android-preview/
+*.log
