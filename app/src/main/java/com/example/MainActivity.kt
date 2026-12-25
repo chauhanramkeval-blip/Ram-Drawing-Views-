@@ -56,11 +56,13 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            DwgProTheme {
+            val settingsVm: SettingsViewModel = viewModel(factory = factory)
+            val settingsState by settingsVm.settings.collectAsState()
+
+            DwgProTheme(themeMode = settingsState.themeMode) {
                 val navController = rememberNavController()
                 val homeVm: HomeViewModel = viewModel(factory = factory)
                 val editorVm: CadEditorViewModel = viewModel(factory = factory)
-                val settingsVm: SettingsViewModel = viewModel(factory = factory)
                 val homeState by homeVm.uiState.collectAsState()
 
                 LaunchedEffect(incomingUri) {

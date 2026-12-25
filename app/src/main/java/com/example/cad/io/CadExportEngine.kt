@@ -69,7 +69,7 @@ object CadExportEngine {
                 typeface = Typeface.MONOSPACE
             }
             canvas.drawText(
-                "DWG PRO EDITOR  |  ${doc.name}  |  Units: ${doc.unit.label}  |  Entities: ${doc.entities.size}  |  Layers: ${doc.layers.size}  |  ${paperSize.label}",
+                "RAM DRAWING  |  ${doc.name}  |  Units: ${doc.unit.label}  |  Entities: ${doc.entities.size}  |  Layers: ${doc.layers.size}  |  ${paperSize.label}",
                 margin + 6f,
                 tbTop + 23f,
                 textPaint

@@ -42,10 +42,10 @@ fun DrawingRecordCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .border(1.dp, if (record.isPinned) CadCyan.copy(alpha = 0.45f) else CadBorder, RoundedCornerShape(14.dp))
+            .border(1.dp, if (record.isPinned) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
             .clickable(onClick = onOpen)
             .testTag("drawing_card_${record.id}"),
-        color = CadSurface
+        color = MaterialTheme.colorScheme.surface
     ) {
         Row(
             modifier = Modifier
@@ -59,7 +59,7 @@ fun DrawingRecordCard(
                     .size(width = 88.dp, height = 64.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(CadVoidBlack)
-                    .border(1.dp, CadBorder.copy(alpha = 0.6f), RoundedCornerShape(10.dp)),
+                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 val thumbFile = record.thumbnailPath?.let { File(it) }
@@ -101,7 +101,7 @@ fun DrawingRecordCard(
                         Icon(
                             imageVector = Icons.Outlined.PushPin,
                             contentDescription = "Pinned",
-                            tint = CadCyan,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(Modifier.width(4.dp))
@@ -109,7 +109,7 @@ fun DrawingRecordCard(
                     Text(
                         text = record.name,
                         style = MaterialTheme.typography.titleMedium,
-                        color = CadTextPrimary,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -118,13 +118,13 @@ fun DrawingRecordCard(
                 Text(
                     text = "${record.entityCount} entities  •  ${record.layerCount} layers",
                     style = MaterialTheme.typography.bodySmall,
-                    color = CadTextSecondary
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = "${formatFileSize(record.fileSizeBytes)}  •  ${formatTimestamp(record.modifiedAt)}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = CadTextTertiary
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                 )
             }
 
@@ -133,12 +133,12 @@ fun DrawingRecordCard(
                     onClick = { menuExpanded = true },
                     modifier = Modifier.testTag("drawing_menu_${record.id}")
                 ) {
-                    Icon(Icons.Outlined.MoreVert, contentDescription = "Drawing options", tint = CadTextSecondary)
+                    Icon(Icons.Outlined.MoreVert, contentDescription = "Drawing options", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 DropdownMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
-                    modifier = Modifier.background(CadSurfaceHighest)
+                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
                     DropdownMenuItem(
                         text = { Text(if (record.isPinned) "Unpin" else "Pin to top") },

@@ -27,14 +27,17 @@ fun SettingsScreen(
     val s by viewModel.settings.collectAsState()
 
     Scaffold(
-        containerColor = CadCharcoal,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CadCharcoal, titleContentColor = CadTextPrimary),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground
+                ),
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
                 },
-                title = { Text("CAD Settings") }
+                title = { Text("Ram Drawing Settings") }
             )
         }
     ) { padding ->
@@ -46,7 +49,18 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("Default Drawing Units", style = MaterialTheme.typography.labelLarge, color = CadCyan)
+            Text("Appearance", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.example.ui.theme.ThemeMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = s.themeMode == mode,
+                        onClick = { viewModel.update { it.copy(themeMode = mode) } },
+                        label = { Text(mode.label) }
+                    )
+                }
+            }
+
+            Text("Default Drawing Units", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CadUnit.entries.forEach { u ->
                     FilterChip(
@@ -57,27 +71,27 @@ fun SettingsScreen(
                 }
             }
 
-            Surface(color = CadSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+            Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     SettingSwitch("Show CAD Grid", s.gridVisible) { v -> viewModel.update { it.copy(gridVisible = v) } }
-                    HorizontalDivider(color = CadBorder)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     SettingSwitch("Object Snap (OSNAP)", s.osnapEnabled) { v -> viewModel.update { it.copy(osnapEnabled = v) } }
-                    HorizontalDivider(color = CadBorder)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     SettingSwitch("Grid Snap", s.gridSnapEnabled) { v -> viewModel.update { it.copy(gridSnapEnabled = v) } }
-                    HorizontalDivider(color = CadBorder)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     SettingSwitch("Ortho Mode (0°/90°)", s.orthoEnabled) { v -> viewModel.update { it.copy(orthoEnabled = v) } }
-                    HorizontalDivider(color = CadBorder)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     SettingSwitch("Polar Tracking", s.polarEnabled) { v -> viewModel.update { it.copy(polarEnabled = v) } }
-                    HorizontalDivider(color = CadBorder)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     SettingSwitch("Dynamic Input Coordinates", s.dynamicInput) { v -> viewModel.update { it.copy(dynamicInput = v) } }
-                    HorizontalDivider(color = CadBorder)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     SettingSwitch("Display Lineweights", s.showLineWeights) { v -> viewModel.update { it.copy(showLineWeights = v) } }
-                    HorizontalDivider(color = CadBorder)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     SettingSwitch("Full-Screen Crosshair", s.crosshairFullScreen) { v -> viewModel.update { it.copy(crosshairFullScreen = v) } }
                 }
             }
 
-            Surface(color = CadSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+            Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Grid Spacing: ${s.gridSpacing.toInt()} ${s.defaultUnit.symbol}", style = MaterialTheme.typography.bodyMedium)
                     Slider(
@@ -102,18 +116,18 @@ fun SettingsScreen(
 
             // Honest CAD Engine Status Card
             Surface(
-                color = CadSurface,
+                color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().border(1.dp, CadAmber.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("CAD File Engine Status", style = MaterialTheme.typography.titleSmall, color = CadAmber)
-                    Text("DXF Engine: Active (Full R/W • AC1024)", style = MaterialTheme.typography.bodySmall, color = CadTurquoise)
-                    Text("DWG Binary Engine: ${DwgEngine.adapter.sdkName}", style = MaterialTheme.typography.bodySmall, color = CadTextSecondary)
+                    Text("CAD File Engine Status", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.tertiary)
+                    Text("DXF Engine: Active (Full R/W • AC1024)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                    Text("DWG Binary Engine: ${DwgEngine.adapter.sdkName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
                         "Native .dwg entity editing requires linking the licensed ODA Drawings SDK (.so + JNI) via the DwgSdkAdapter interface in DwgEngine.kt. Header parsing and embedded preview extraction are built in.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = CadTextTertiary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -128,7 +142,7 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = CadTextPrimary)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }

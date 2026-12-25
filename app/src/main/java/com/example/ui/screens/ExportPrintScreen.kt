@@ -65,10 +65,13 @@ fun ExportPrintScreen(
     }
 
     Scaffold(
-        containerColor = CadCharcoal,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CadCharcoal, titleContentColor = CadTextPrimary),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground
+                ),
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
                 },
@@ -85,29 +88,29 @@ fun ExportPrintScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Surface(
-                color = CadSurface,
+                color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().border(1.dp, CadBorder, RoundedCornerShape(14.dp))
+                modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(doc.name, style = MaterialTheme.typography.titleMedium, color = CadCyan)
-                    Text("${doc.entities.size} entities • ${doc.layers.size} layers • Units: ${doc.unit.label}", style = MaterialTheme.typography.bodySmall, color = CadTextSecondary)
+                    Text(doc.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("${doc.entities.size} entities • ${doc.layers.size} layers • Units: ${doc.unit.label}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
-            Text("Sheet Size (PDF & Print)", style = MaterialTheme.typography.labelLarge, color = CadTextSecondary)
+            Text("Sheet Size (PDF & Print)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PaperSize.entries.forEach { ps ->
                     FilterChip(selected = paperSize == ps, onClick = { paperSize = ps }, label = { Text(ps.label) })
                 }
             }
 
-            Surface(color = CadSurface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+            Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     ExportToggleRow("Monochrome (Black/White plot)", monochrome) { monochrome = it }
-                    HorizontalDivider(color = CadBorder)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     ExportToggleRow("Dark Blueprint Background", darkBg) { darkBg = it }
-                    HorizontalDivider(color = CadBorder)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     ExportToggleRow("Include Title Block & Border", includeTitleBlock) { includeTitleBlock = it }
                 }
             }
@@ -169,8 +172,8 @@ fun ExportPrintScreen(
             }
 
             status?.let {
-                Surface(color = CadTurquoiseContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = CadTurquoise, modifier = Modifier.padding(12.dp))
+                Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(12.dp))
                 }
             }
         }
@@ -184,7 +187,7 @@ private fun ExportToggleRow(label: String, checked: Boolean, onChange: (Boolean)
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = CadTextPrimary)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }

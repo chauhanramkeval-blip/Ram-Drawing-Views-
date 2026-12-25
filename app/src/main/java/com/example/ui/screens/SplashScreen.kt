@@ -80,7 +80,7 @@ fun SplashScreen(onFinished: () -> Unit) {
             )
             Spacer(Modifier.height(22.dp))
             Text(
-                text = "DWG PRO EDITOR",
+                text = "RAM DRAWING",
                 style = MaterialTheme.typography.headlineLarge,
                 color = CadTextPrimary
             )

@@ -58,10 +58,13 @@ fun FileBrowserScreen(
     }
 
     Scaffold(
-        containerColor = CadCharcoal,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CadCharcoal, titleContentColor = CadTextPrimary),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground
+                ),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
@@ -70,7 +73,7 @@ fun FileBrowserScreen(
                 title = { Text(if (filter == "RECENT") "Recent Drawings" else "Drawing Browser") },
                 actions = {
                     IconButton(onClick = { launcher.launch(arrayOf("*/*")) }) {
-                        Icon(Icons.Outlined.FileUpload, contentDescription = "Import CAD file", tint = CadCyan)
+                        Icon(Icons.Outlined.FileUpload, contentDescription = "Import CAD file", tint = MaterialTheme.colorScheme.primary)
                     }
                 }
             )

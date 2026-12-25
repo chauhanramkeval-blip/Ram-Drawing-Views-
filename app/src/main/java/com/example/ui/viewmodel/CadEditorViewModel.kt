@@ -52,7 +52,7 @@ data class EditorUiState(
     val chamferDist: Double = 12.0,
     val offsetDist: Double = 15.0,
     val hatchPattern: HatchPattern = HatchPattern.ANSI31,
-    val commandHistory: List<String> = listOf("DWG Pro Editor ready. Type command or tap tool."),
+    val commandHistory: List<String> = listOf("Ram Drawing ready. Type command or tap tool."),
     val lastMeasurement: MeasurementResult? = null,
     val pendingTextPrompt: PendingTextPrompt? = null,
     val pendingFirstEntityId: String? = null, // for Fillet / Chamfer two-pick

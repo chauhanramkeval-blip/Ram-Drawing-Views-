@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "DWG Pro Editor"
+rootProject.name = "Ram Drawing"
 
 include(":app")

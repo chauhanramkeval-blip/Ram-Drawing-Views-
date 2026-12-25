@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.cad.model.CadUnit
+import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -11,6 +12,7 @@ private val Context.cadDataStore by preferencesDataStore(name = "dwg_pro_setting
 
 data class CadSettings(
     val defaultUnit: CadUnit = CadUnit.MM,
+    val themeMode: ThemeMode = ThemeMode.DARK,
     val gridVisible: Boolean = true,
     val gridSpacing: Double = 20.0,
     val gridSnapEnabled: Boolean = false,
@@ -31,6 +33,7 @@ class SettingsRepository(private val context: Context) {
 
     private object Keys {
         val DEFAULT_UNIT = stringPreferencesKey("default_unit")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
         val GRID_VISIBLE = booleanPreferencesKey("grid_visible")
         val GRID_SPACING = doublePreferencesKey("grid_spacing")
         val GRID_SNAP = booleanPreferencesKey("grid_snap")
@@ -49,8 +52,10 @@ class SettingsRepository(private val context: Context) {
 
     val settingsFlow: Flow<CadSettings> = context.cadDataStore.data.map { p ->
         val unitName = p[Keys.DEFAULT_UNIT] ?: CadUnit.MM.name
+        val modeName = p[Keys.THEME_MODE] ?: ThemeMode.DARK.name
         CadSettings(
             defaultUnit = CadUnit.entries.firstOrNull { it.name == unitName } ?: CadUnit.MM,
+            themeMode = ThemeMode.entries.firstOrNull { it.name == modeName } ?: ThemeMode.DARK,
             gridVisible = p[Keys.GRID_VISIBLE] ?: true,
             gridSpacing = p[Keys.GRID_SPACING] ?: 20.0,
             gridSnapEnabled = p[Keys.GRID_SNAP] ?: false,
@@ -72,6 +77,7 @@ class SettingsRepository(private val context: Context) {
         context.cadDataStore.edit { p ->
             val current = CadSettings(
                 defaultUnit = CadUnit.entries.firstOrNull { it.name == (p[Keys.DEFAULT_UNIT] ?: "MM") } ?: CadUnit.MM,
+                themeMode = ThemeMode.entries.firstOrNull { it.name == (p[Keys.THEME_MODE] ?: "DARK") } ?: ThemeMode.DARK,
                 gridVisible = p[Keys.GRID_VISIBLE] ?: true,
                 gridSpacing = p[Keys.GRID_SPACING] ?: 20.0,
                 gridSnapEnabled = p[Keys.GRID_SNAP] ?: false,
@@ -89,6 +95,7 @@ class SettingsRepository(private val context: Context) {
             )
             val next = transform(current)
             p[Keys.DEFAULT_UNIT] = next.defaultUnit.name
+            p[Keys.THEME_MODE] = next.themeMode.name
             p[Keys.GRID_VISIBLE] = next.gridVisible
             p[Keys.GRID_SPACING] = next.gridSpacing
             p[Keys.GRID_SNAP] = next.gridSnapEnabled

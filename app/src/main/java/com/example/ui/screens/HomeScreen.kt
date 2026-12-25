@@ -69,13 +69,13 @@ fun HomeScreen(
     }
 
     Scaffold(
-        containerColor = CadCharcoal,
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = CadCharcoal,
-                    titleContentColor = CadTextPrimary
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -83,25 +83,25 @@ fun HomeScreen(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(CadCyanContainer)
-                                .border(1.dp, CadCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp)),
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(8.dp)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Outlined.Architecture, null, tint = CadCyan, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Outlined.Architecture, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                         }
                         Spacer(Modifier.width(10.dp))
                         Column {
-                            Text("DWG Pro Editor", style = MaterialTheme.typography.titleLarge)
-                            Text("Offline CAD Workstation", style = MaterialTheme.typography.labelSmall, color = CadTurquoise)
+                            Text("Ram Drawing", style = MaterialTheme.typography.titleLarge)
+                            Text("Offline CAD Workstation", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
                         }
                     }
                 },
                 actions = {
                     IconButton(onClick = { showHelpDialog = true }, modifier = Modifier.testTag("home_help_button")) {
-                        Icon(Icons.Outlined.HelpOutline, contentDescription = "Help & DWG engine info", tint = CadTextSecondary)
+                        Icon(Icons.Outlined.HelpOutline, contentDescription = "Help & DWG engine info", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = onOpenSettings, modifier = Modifier.testTag("home_settings_button")) {
-                        Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = CadTextSecondary)
+                        Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             )
@@ -109,22 +109,29 @@ fun HomeScreen(
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { showNewDialog = true },
-                containerColor = CadCyan,
-                contentColor = CadVoidBlack,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
                 icon = { Icon(Icons.Outlined.Add, null) },
                 text = { Text("New Drawing") },
                 modifier = Modifier.testTag("fab_new_drawing")
             )
         }
     ) { padding ->
-        LazyColumn(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(bottom = 96.dp, top = 6.dp)
+                .padding(padding),
+            contentAlignment = Alignment.TopCenter
         ) {
+            val isWide = maxWidth >= 600.dp
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 960.dp)
+                    .padding(horizontal = if (isWide) 24.dp else 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(bottom = 96.dp, top = 6.dp)
+            ) {
             // Hero Banner
             item {
                 val preview = if (LocalInspectionMode.current) painterResource(R.drawable.img_cad_hero) else null
@@ -299,6 +306,27 @@ fun HomeScreen(
                         }
                     }
                 }
+            } else if (isWide) {
+                val rows = state.recentDrawings.take(8).chunked(2)
+                items(rows) { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        pair.forEach { rec ->
+                            DrawingRecordCard(
+                                record = rec,
+                                onOpen = { onOpenDrawing(rec.id) },
+                                onTogglePin = { onTogglePin(rec.id, rec.isPinned) },
+                                onRename = { renameText = rec.name; renamingRecord = rec },
+                                onDuplicate = { onDuplicateDrawing(rec.id) },
+                                onDelete = { onDeleteDrawing(rec.id) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
             } else {
                 items(state.recentDrawings.take(6), key = { it.id }) { rec ->
                     DrawingRecordCard(
@@ -311,6 +339,7 @@ fun HomeScreen(
                     )
                 }
             }
+        }
         }
     }
 
@@ -332,7 +361,7 @@ fun HomeScreen(
     renamingRecord?.let { rec ->
         AlertDialog(
             onDismissRequest = { renamingRecord = null },
-            containerColor = CadSurfaceHighest,
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
             title = { Text("Rename Drawing") },
             text = {
                 OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true, label = { Text("Drawing Name") })
@@ -357,9 +386,9 @@ private fun QuickActionTile(
         modifier = modifier
             .height(82.dp)
             .clip(RoundedCornerShape(14.dp))
-            .border(1.dp, CadBorder, RoundedCornerShape(14.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
-        color = CadSurface
+        color = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier.fillMaxSize().padding(8.dp),
@@ -376,7 +405,7 @@ private fun QuickActionTile(
                 Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.height(7.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium, color = CadTextPrimary, maxLines = 1)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
         }
     }
 }
@@ -392,7 +421,7 @@ private fun NewDrawingDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = CadSurfaceHighest,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
         title = { Text("New CAD Drawing") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -403,7 +432,7 @@ private fun NewDrawingDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("new_drawing_name_input")
                 )
-                Text("Units", style = MaterialTheme.typography.labelLarge, color = CadTextSecondary)
+                Text("Units", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(CadUnit.MM, CadUnit.CM, CadUnit.M, CadUnit.INCH, CadUnit.FEET).forEach { u ->
                         FilterChip(

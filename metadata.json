@@ -1,6 +1,6 @@
 {
-  "name": "DWG Pro Editor",
-  "description": "Professional Android CAD editor and DXF/DWG viewer with 2D drafting, modify tools, layers, annotations, measurements, 3D workspace, and PDF export.",
+  "name": "Ram Drawing",
+  "description": "Ram Drawing — Professional Android CAD editor and DXF/DWG viewer with 2D drafting, modify tools, layers, annotations, measurements, 3D workspace, and PDF export.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
