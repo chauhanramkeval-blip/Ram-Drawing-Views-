@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.cad.command.*
 import com.example.cad.engine.*
 import com.example.cad.model.*
 import com.example.data.DrawingRepository
@@ -13,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.hypot
 
 data class ViewportState(
     val panX: Double = 0.0,
@@ -33,6 +35,13 @@ data class PendingTextPrompt(
     val leaderPoints: List<Vec2> = emptyList()
 )
 
+enum class SpecialCommandMode {
+    NONE,
+    ZOOM_WINDOW,
+    MEASURE_RADIUS,
+    MEASURE_DIAMETER
+}
+
 data class EditorUiState(
     val document: CadDocument = CadDocument(id = "empty", name = "Untitled"),
     val isLoading: Boolean = true,
@@ -52,7 +61,7 @@ data class EditorUiState(
     val chamferDist: Double = 12.0,
     val offsetDist: Double = 15.0,
     val hatchPattern: HatchPattern = HatchPattern.ANSI31,
-    val commandHistory: List<String> = listOf("Ram Drawing ready. Type command or tap tool."),
+    val commandHistory: List<String> = listOf("Ram Drawing ready. Tap COMMAND or type alias."),
     val lastMeasurement: MeasurementResult? = null,
     val pendingTextPrompt: PendingTextPrompt? = null,
     val pendingFirstEntityId: String? = null, // for Fillet / Chamfer two-pick
@@ -64,7 +73,19 @@ data class EditorUiState(
     val activeBlockToInsert: String = "HEX_BOLT",
     val measurementHistory: List<MeasurementResult> = emptyList(),
     val solids3D: List<Solid3DEntity> = emptyList(),
-    val selected3DSolidId: String? = null
+    val selected3DSolidId: String? = null,
+    // Upgraded Command System & LINE Numeric Input State
+    val commandState: CommandState = CommandState.Idle,
+    val activeCommandName: String? = null,
+    val lineInputState: LineInputState = LineInputState(),
+    val previewEndPoint: Vec2? = null,
+    val lineSegmentCount: Int = 0,
+    val structuredHistory: List<CommandHistoryEntry> = emptyList(),
+    val favoriteCommandIds: Set<String> = emptySet(),
+    val recentCommandIds: List<String> = emptyList(),
+    val lastCommandId: String? = null,
+    val specialMode: SpecialCommandMode = SpecialCommandMode.NONE,
+    val openLayersRequestId: Int = 0
 )
 
 class CadEditorViewModel(
@@ -79,9 +100,18 @@ class CadEditorViewModel(
     private val redoStack = ArrayDeque<CadDocument>()
     private val maxHistory = 60
 
+    val commandManager = CommandManager()
+    private var activeLineCommand: LineCommand? = null
+    private var hasHydratedCommandPrefs = false
+
     init {
         viewModelScope.launch {
             settingsRepo.settingsFlow.collect { s ->
+                if (!hasHydratedCommandPrefs) {
+                    hasHydratedCommandPrefs = true
+                    commandManager.history.hydrate(s.recentCommandIds, s.favoriteCommandIds)
+                }
+                commandManager.drawingInput.inputController.setUnit(s.defaultUnit)
                 _state.update { st ->
                     st.copy(
                         gridVisible = s.gridVisible,
@@ -97,7 +127,9 @@ class CadEditorViewModel(
                         showLineWeights = s.showLineWeights,
                         crosshairFullScreen = s.crosshairFullScreen,
                         filletRadius = s.defaultFilletRadius,
-                        offsetDist = s.defaultOffsetDist
+                        offsetDist = s.defaultOffsetDist,
+                        favoriteCommandIds = commandManager.history.favoriteCommandIds,
+                        recentCommandIds = commandManager.history.recentCommandIds
                     )
                 }
             }
@@ -153,13 +185,334 @@ class CadEditorViewModel(
     fun dismissTextPrompt() { _state.update { it.copy(pendingTextPrompt = null, pendingPoints = emptyList()) } }
 
     fun selectTool(tool: CadTool) {
+        if (tool == CadTool.LINE) {
+            activateLineCommand()
+            return
+        }
+        activeLineCommand?.cancel()
+        activeLineCommand = null
+        commandManager.cancelActive()
+        val desc = CommandRegistry.allCommands.firstOrNull { it.tool == tool }
+        if (desc != null) {
+            commandManager.startDescriptor(
+                descriptor = desc,
+                initialPrompt = tool.promptHint,
+                recordInHistory = tool != CadTool.SELECT
+            )
+            persistRecentCommands()
+        }
         _state.update {
             it.copy(
                 activeTool = tool,
+                specialMode = SpecialCommandMode.NONE,
                 pendingPoints = emptyList(),
                 pendingFirstEntityId = null,
+                previewEndPoint = null,
+                lineSegmentCount = 0,
+                commandState = if (desc != null) CommandState.WaitingFirstPoint(tool.promptHint) else CommandState.Idle,
+                activeCommandName = desc?.name ?: if (tool != CadTool.SELECT) tool.command else null,
+                structuredHistory = commandManager.history.entries,
+                recentCommandIds = commandManager.history.recentCommandIds,
+                lastCommandId = commandManager.lastExecutedCommandId,
                 commandHistory = (it.commandHistory + "Command: ${tool.command} — ${tool.promptHint}").takeLast(30)
             )
+        }
+    }
+
+    fun executeCommandDescriptor(
+        descriptor: CadCommandDescriptor,
+        viewW: Float = 1080f,
+        viewH: Float = 1600f
+    ) {
+        when (descriptor.actionType) {
+            CommandActionType.TOOL -> {
+                val tool = descriptor.tool ?: return
+                selectTool(tool)
+            }
+            CommandActionType.ZOOM_IN -> {
+                zoomAround(1.35f, viewW * 0.5f, viewH * 0.5f, viewW, viewH)
+                recordSimpleCommand(descriptor, "Zoomed in 135%")
+            }
+            CommandActionType.ZOOM_EXTENTS -> {
+                zoomExtents(viewW, viewH)
+                recordSimpleCommand(descriptor, "Fitted all entities in view")
+            }
+            CommandActionType.ZOOM_WINDOW -> {
+                activeLineCommand?.cancel()
+                activeLineCommand = null
+                commandManager.startDescriptor(descriptor, initialPrompt = "Specify first corner of zoom window")
+                persistRecentCommands()
+                _state.update {
+                    it.copy(
+                        specialMode = SpecialCommandMode.ZOOM_WINDOW,
+                        activeTool = CadTool.SELECT,
+                        pendingPoints = emptyList(),
+                        previewEndPoint = null,
+                        commandState = CommandState.WaitingFirstPoint("Specify first corner of zoom window"),
+                        activeCommandName = descriptor.name,
+                        structuredHistory = commandManager.history.entries,
+                        recentCommandIds = commandManager.history.recentCommandIds,
+                        lastCommandId = commandManager.lastExecutedCommandId
+                    )
+                }
+                log("ZOOM WINDOW: tap 2 opposite corners")
+            }
+            CommandActionType.REGEN -> {
+                val solids = Cad3DEngine.convertEntitiesToSolids(_state.value.document)
+                _state.update { it.copy(solids3D = solids, toastMessage = "REGEN complete (${it.document.entities.size} entities)") }
+                recordSimpleCommand(descriptor, "Regenerated ${_state.value.document.entities.size} entities")
+            }
+            CommandActionType.LAYER_DIALOG -> {
+                _state.update { it.copy(openLayersRequestId = it.openLayersRequestId + 1) }
+                recordSimpleCommand(descriptor, "Opened Layer Manager")
+            }
+            CommandActionType.LAYER_ON -> {
+                val doc = _state.value.document
+                pushDocument(doc.copy(layers = doc.layers.map { it.copy(isVisible = true, isFrozen = false) }), "LAYER ON: all layers visible")
+                recordSimpleCommand(descriptor, "Turned all layers ON")
+            }
+            CommandActionType.LAYER_OFF -> {
+                val doc = _state.value.document
+                val cur = doc.currentLayerName
+                pushDocument(doc.copy(layers = doc.layers.map { if (it.name == cur) it.copy(isVisible = false) else it }), "LAYER OFF: hid '$cur'")
+                recordSimpleCommand(descriptor, "Turned layer '$cur' OFF")
+            }
+            CommandActionType.LAYER_LOCK -> {
+                val doc = _state.value.document
+                val cur = doc.currentLayerName
+                pushDocument(doc.copy(layers = doc.layers.map { if (it.name == cur) it.copy(isLocked = true) else it }), "LAYER LOCK: locked '$cur'")
+                recordSimpleCommand(descriptor, "Locked layer '$cur'")
+            }
+            CommandActionType.LAYER_UNLOCK -> {
+                val doc = _state.value.document
+                pushDocument(doc.copy(layers = doc.layers.map { it.copy(isLocked = false) }), "LAYER UNLOCK: all layers unlocked")
+                recordSimpleCommand(descriptor, "Unlocked all layers")
+            }
+            CommandActionType.MEASURE_RADIUS, CommandActionType.MEASURE_DIAMETER -> {
+                activeLineCommand?.cancel()
+                activeLineCommand = null
+                val mode = if (descriptor.actionType == CommandActionType.MEASURE_RADIUS) {
+                    SpecialCommandMode.MEASURE_RADIUS
+                } else {
+                    SpecialCommandMode.MEASURE_DIAMETER
+                }
+                val prompt = "Tap a circle or arc to measure ${descriptor.name.lowercase()}"
+                commandManager.startDescriptor(descriptor, initialPrompt = prompt)
+                persistRecentCommands()
+                _state.update {
+                    it.copy(
+                        specialMode = mode,
+                        activeTool = CadTool.SELECT,
+                        pendingPoints = emptyList(),
+                        commandState = CommandState.WaitingFirstPoint(prompt),
+                        activeCommandName = descriptor.name,
+                        structuredHistory = commandManager.history.entries,
+                        recentCommandIds = commandManager.history.recentCommandIds,
+                        lastCommandId = commandManager.lastExecutedCommandId
+                    )
+                }
+                log(prompt)
+            }
+        }
+    }
+
+    private fun recordSimpleCommand(descriptor: CadCommandDescriptor, summary: String) {
+        commandManager.recordOperation(descriptor.id, descriptor.name, summary, canRepeat = true)
+        persistRecentCommands()
+        _state.update {
+            it.copy(
+                structuredHistory = commandManager.history.entries,
+                recentCommandIds = commandManager.history.recentCommandIds,
+                lastCommandId = commandManager.lastExecutedCommandId,
+                commandHistory = (it.commandHistory + "${descriptor.name}: $summary").takeLast(30)
+            )
+        }
+    }
+
+    fun activateLineCommand() {
+        val doc = _state.value.document
+        val lineDesc = CommandRegistry.findById("LINE")!!
+        val lineCmd = LineCommand(
+            layerNameProvider = { _state.value.document.currentLayerName },
+            onCommitLine = { entity ->
+                val curDoc = _state.value.document
+                val len = entity.start.distanceTo(entity.end)
+                val (_, ang) = CommandInputController.polarFromPoints(entity.start, entity.end)
+                val summary = "LINE L=${CommandInputController.formatNumber(len)} ${curDoc.unit.symbol} ∠${CommandInputController.formatNumber(ang)}°"
+                pushDocument(curDoc.copy(entities = curDoc.entities + entity), summary)
+                commandManager.recordOperation("LINE", "LINE", summary, canRepeat = true)
+                _state.update {
+                    it.copy(
+                        structuredHistory = commandManager.history.entries,
+                        lastCommandId = commandManager.lastExecutedCommandId
+                    )
+                }
+            },
+            onUndoLastSegment = {
+                undo()
+            },
+            onStateChanged = { nextState ->
+                commandManager.updateState(nextState)
+                val anchor = (nextState as? CommandState.WaitingNextPoint)?.anchor
+                val inputSt = commandManager.drawingInput.inputController.setStartPoint(anchor)
+                _state.update {
+                    it.copy(
+                        commandState = nextState,
+                        pendingPoints = if (anchor != null) listOf(anchor) else emptyList(),
+                        lineInputState = inputSt,
+                        previewEndPoint = inputSt.previewEndPoint,
+                        lineSegmentCount = (nextState as? CommandState.WaitingNextPoint)?.segmentCount ?: 0
+                    )
+                }
+            },
+            onComplete = { summary ->
+                commandManager.recordOperation("LINE", "LINE", summary, canRepeat = true)
+                log(summary)
+                _state.update {
+                    it.copy(
+                        activeTool = CadTool.SELECT,
+                        activeCommandName = null,
+                        commandState = CommandState.Idle,
+                        pendingPoints = emptyList(),
+                        previewEndPoint = null,
+                        lineSegmentCount = 0,
+                        structuredHistory = commandManager.history.entries,
+                        lastCommandId = commandManager.lastExecutedCommandId
+                    )
+                }
+            }
+        )
+        activeLineCommand = lineCmd
+        commandManager.drawingInput.inputController.reset(startPoint = null, unit = doc.unit, keepExpanded = true)
+        commandManager.startDescriptor(lineDesc, lineCmd, recordInHistory = true)
+        persistRecentCommands()
+        _state.update {
+            it.copy(
+                activeTool = CadTool.LINE,
+                specialMode = SpecialCommandMode.NONE,
+                activeCommandName = "LINE",
+                commandState = lineCmd.state,
+                pendingPoints = emptyList(),
+                pendingFirstEntityId = null,
+                lineInputState = commandManager.drawingInput.inputController.state,
+                previewEndPoint = null,
+                lineSegmentCount = 0,
+                structuredHistory = commandManager.history.entries,
+                recentCommandIds = commandManager.history.recentCommandIds,
+                lastCommandId = commandManager.lastExecutedCommandId,
+                commandHistory = (it.commandHistory + "Command: LINE — Specify first point").takeLast(30)
+            )
+        }
+    }
+
+    // Numeric Keypad & Dynamic Input Handlers for LINE
+    fun onLineFieldSelected(field: NumericInputField) {
+        val next = commandManager.drawingInput.inputController.selectField(field)
+        syncLineInputState(next)
+    }
+
+    fun onLineFieldTextChanged(field: NumericInputField, text: String) {
+        val next = commandManager.drawingInput.inputController.setFieldText(field, text)
+        syncLineInputState(next)
+    }
+
+    fun onLineKeypadDigit(digit: Char) {
+        val next = commandManager.drawingInput.inputController.appendDigit(digit)
+        syncLineInputState(next)
+    }
+
+    fun onLineKeypadDecimal() {
+        val next = commandManager.drawingInput.inputController.appendDecimal()
+        syncLineInputState(next)
+    }
+
+    fun onLineKeypadMinus() {
+        val next = commandManager.drawingInput.inputController.appendMinusOrToggleSign()
+        syncLineInputState(next)
+    }
+
+    fun onLineKeypadBackspace() {
+        val next = commandManager.drawingInput.inputController.backspace()
+        syncLineInputState(next)
+    }
+
+    fun onLineToggleKeypadExpanded() {
+        val next = commandManager.drawingInput.inputController.toggleKeypad()
+        syncLineInputState(next)
+    }
+
+    fun onLineReverseDirection() {
+        val next = commandManager.drawingInput.inputController.reverseDirection()
+        syncLineInputState(next)
+    }
+
+    fun onLineConfirmInput() {
+        val lineCmd = activeLineCommand ?: run {
+            activateLineCommand()
+            return
+        }
+        val (target, error) = commandManager.drawingInput.onResolveConfirmPoint(_state.value.cursorWorld)
+        if (error != null || target == null) {
+            val errState = commandManager.drawingInput.inputController.state.copy(validationError = error ?: "Invalid input")
+            _state.update { it.copy(lineInputState = errState) }
+            return
+        }
+        if (_state.value.document.isReadOnlyDwgStub) {
+            _state.update { it.copy(toastMessage = "DWG inspection mode — Save/Convert to DXF for editing") }
+            return
+        }
+        if (lineCmd.submitPoint(target)) {
+            _state.update { it.copy(cursorWorld = target) }
+        }
+    }
+
+    fun onLineUndoLastSegment() {
+        val lineCmd = activeLineCommand ?: return
+        lineCmd.undoLastSegment()
+    }
+
+    private fun syncLineInputState(next: LineInputState) {
+        _state.update {
+            it.copy(
+                lineInputState = next,
+                previewEndPoint = next.previewEndPoint
+            )
+        }
+    }
+
+    fun repeatLastCommand(viewW: Float = 1080f, viewH: Float = 1600f) {
+        val last = commandManager.repeatLastDescriptor() ?: return
+        executeCommandDescriptor(last, viewW, viewH)
+    }
+
+    fun repeatHistoryEntry(entry: CommandHistoryEntry, viewW: Float = 1080f, viewH: Float = 1600f) {
+        val desc = CommandRegistry.findById(entry.commandId) ?: return
+        executeCommandDescriptor(desc, viewW, viewH)
+    }
+
+    fun toggleFavoriteCommand(commandId: String) {
+        commandManager.toggleFavorite(commandId)
+        val favs = commandManager.history.favoriteCommandIds
+        _state.update { it.copy(favoriteCommandIds = favs) }
+        viewModelScope.launch {
+            settingsRepo.update { it.copy(favoriteCommandIds = favs) }
+        }
+    }
+
+    fun clearStructuredHistory() {
+        commandManager.history.clear()
+        _state.update {
+            it.copy(
+                structuredHistory = emptyList(),
+                lastCommandId = null
+            )
+        }
+    }
+
+    private fun persistRecentCommands() {
+        val recents = commandManager.history.recentCommandIds
+        viewModelScope.launch {
+            settingsRepo.update { it.copy(recentCommandIds = recents) }
         }
     }
 
@@ -213,8 +566,22 @@ class CadEditorViewModel(
     fun updateCursor(rawWorld: Vec2, pickRadiusWorld: Double) {
         val st = _state.value
         val anchor = st.pendingPoints.lastOrNull()
-        val (snapped, osnap) = OsnapEngine.resolvePoint(rawWorld, anchor, st.document, st.snapConfig, pickRadiusWorld)
-        _state.update { it.copy(cursorWorld = snapped, activeOsnap = osnap) }
+        val update = commandManager.drawingInput.onCursorMove(
+            rawWorld = rawWorld,
+            anchor = anchor,
+            doc = st.document,
+            snapConfig = st.snapConfig,
+            pickRadiusWorld = pickRadiusWorld,
+            isLineCommandActive = st.activeTool == CadTool.LINE
+        )
+        _state.update {
+            it.copy(
+                cursorWorld = update.snappedPoint,
+                activeOsnap = update.osnapResult,
+                previewEndPoint = update.previewEndPoint,
+                lineInputState = if (st.activeTool == CadTool.LINE) update.lineInputState else it.lineInputState
+            )
+        }
     }
 
     private fun pushDocument(next: CadDocument, logMsg: String? = null) {
@@ -279,12 +646,87 @@ class CadEditorViewModel(
         }
     }
 
-    fun onCanvasTap(rawWorld: Vec2, pickRadiusWorld: Double) {
+    fun onCanvasTap(rawWorld: Vec2, pickRadiusWorld: Double, viewW: Float = 1080f, viewH: Float = 1600f) {
         val st = _state.value
         val doc = st.document
         val anchor = st.pendingPoints.lastOrNull()
         val (pt, osnap) = OsnapEngine.resolvePoint(rawWorld, anchor, doc, st.snapConfig, pickRadiusWorld)
         _state.update { it.copy(cursorWorld = pt, activeOsnap = osnap) }
+
+        // Handle special non-CadTool interactive commands (ZOOM WINDOW, RADIUS, DIAMETER)
+        when (st.specialMode) {
+            SpecialCommandMode.ZOOM_WINDOW -> {
+                if (st.pendingPoints.isEmpty()) {
+                    val prompt = "Specify opposite corner of zoom window"
+                    commandManager.updateState(CommandState.WaitingNextPoint(prompt, pt, 0))
+                    _state.update {
+                        it.copy(
+                            pendingPoints = listOf(pt),
+                            commandState = CommandState.WaitingNextPoint(prompt, pt, 0)
+                        )
+                    }
+                } else {
+                    val p1 = st.pendingPoints[0]
+                    val minX = minOf(p1.x, pt.x)
+                    val maxX = maxOf(p1.x, pt.x)
+                    val minY = minOf(p1.y, pt.y)
+                    val maxY = maxOf(p1.y, pt.y)
+                    val bw = (maxX - minX).coerceAtLeast(10.0)
+                    val bh = (maxY - minY).coerceAtLeast(10.0)
+                    val zoom = minOf((viewW * 0.9f / bw).toFloat(), (viewH * 0.9f / bh).toFloat()).coerceIn(0.08f, 35f)
+                    val center = Vec2((minX + maxX) * 0.5, (minY + maxY) * 0.5)
+                    _state.update {
+                        it.copy(
+                            viewport = ViewportState(-center.x * zoom, center.y * zoom, zoom),
+                            pendingPoints = emptyList(),
+                            specialMode = SpecialCommandMode.NONE,
+                            activeCommandName = null,
+                            commandState = CommandState.Idle
+                        )
+                    }
+                    commandManager.recordOperation("ZOOM_WINDOW", "ZOOM WINDOW", "Zoomed to window (${"%.0f".format(bw)}×${"%.0f".format(bh)})")
+                    log("ZOOM WINDOW applied")
+                }
+                return
+            }
+            SpecialCommandMode.MEASURE_RADIUS, SpecialCommandMode.MEASURE_DIAMETER -> {
+                val hit = findNearestEntity(rawWorld, pickRadiusWorld * 2.0)
+                val isDia = st.specialMode == SpecialCommandMode.MEASURE_DIAMETER
+                val radiusVal = when (hit) {
+                    is CircleEntity -> hit.radius
+                    is ArcEntity -> hit.radius
+                    is DonutEntity -> hit.outerRadius
+                    else -> null
+                }
+                if (radiusVal != null) {
+                    val valOut = if (isDia) radiusVal * 2.0 else radiusVal
+                    val label = if (isDia) "Diameter" else "Radius"
+                    val prefix = if (isDia) "Ø" else "R"
+                    val res = MeasurementResult(
+                        title = label,
+                        primaryValue = "$prefix ${"%.3f".format(valOut)} ${doc.unit.symbol}",
+                        details = "Radius: ${"%.2f".format(radiusVal)} • Diameter: ${"%.2f".format(radiusVal * 2.0)}"
+                    )
+                    commandManager.recordOperation(if (isDia) "DIAMETER" else "RADIUS", label.uppercase(), res.primaryValue)
+                    _state.update {
+                        it.copy(
+                            lastMeasurement = res,
+                            measurementHistory = (listOf(res) + it.measurementHistory).take(12),
+                            specialMode = SpecialCommandMode.NONE,
+                            activeCommandName = null,
+                            commandState = CommandState.Idle,
+                            structuredHistory = commandManager.history.entries,
+                            lastCommandId = commandManager.lastExecutedCommandId
+                        )
+                    }
+                    log("$label = ${res.primaryValue}")
+                } else {
+                    log("Tap a circle, arc, or donut to measure.")
+                }
+                return
+            }
+            SpecialCommandMode.NONE -> Unit
+        }
 
         if (doc.isReadOnlyDwgStub && st.activeTool != CadTool.SELECT && st.activeTool != CadTool.PAN && st.activeTool.category != ToolCategory.MEASURE) {
             _state.update { it.copy(toastMessage = "DWG inspection mode — Save/Convert to DXF for editing") }
@@ -312,12 +754,12 @@ class CadEditorViewModel(
 
             // DRAW TOOLS
             CadTool.LINE -> {
-                if (pts.isEmpty()) {
-                    _state.update { it.copy(pendingPoints = listOf(pt)) }
+                val lineCmd = activeLineCommand
+                if (lineCmd != null) {
+                    lineCmd.submitPoint(pt)
                 } else {
-                    val entity = LineEntity(layerName = layer, start = pts.last(), end = pt)
-                    pushDocument(doc.copy(entities = doc.entities + entity), "LINE (${fmt(pts.last())} → ${fmt(pt)})")
-                    _state.update { it.copy(pendingPoints = listOf(pt)) } // continuous chain like AutoCAD
+                    activateLineCommand()
+                    activeLineCommand?.submitPoint(pt)
                 }
             }
             CadTool.PLINE, CadTool.SPLINE, CadTool.BOUNDARY -> {
@@ -722,6 +1164,12 @@ class CadEditorViewModel(
         val st = _state.value
         val doc = st.document
         val pts = st.pendingPoints
+        if (st.activeTool == CadTool.LINE) {
+            activeLineCommand?.finish()
+            activeLineCommand = null
+            commandManager.finishActive()
+            return
+        }
         when (st.activeTool) {
             CadTool.PLINE, CadTool.BOUNDARY -> if (pts.size >= 2) {
                 val closed = st.activeTool == CadTool.BOUNDARY && pts.size >= 3
@@ -740,16 +1188,34 @@ class CadEditorViewModel(
             }
             else -> Unit
         }
-        _state.update { it.copy(pendingPoints = emptyList(), pendingFirstEntityId = null) }
+        _state.update {
+            it.copy(
+                pendingPoints = emptyList(),
+                pendingFirstEntityId = null,
+                previewEndPoint = null,
+                specialMode = SpecialCommandMode.NONE,
+                commandState = CommandState.Idle,
+                activeCommandName = null
+            )
+        }
     }
 
     fun cancelActiveTool() {
+        activeLineCommand?.cancel()
+        activeLineCommand = null
+        commandManager.cancelActive()
         _state.update {
             it.copy(
                 pendingPoints = emptyList(),
                 pendingFirstEntityId = null,
                 pendingTextPrompt = null,
-                activeTool = CadTool.SELECT
+                previewEndPoint = null,
+                lineSegmentCount = 0,
+                activeTool = CadTool.SELECT,
+                specialMode = SpecialCommandMode.NONE,
+                commandState = CommandState.Idle,
+                activeCommandName = null,
+                lineInputState = commandManager.drawingInput.inputController.state
             )
         }
         log("*Cancel*")
@@ -784,9 +1250,23 @@ class CadEditorViewModel(
 
     fun submitCommandLine(raw: String, viewW: Float = 1080f, viewH: Float = 1600f) {
         val st = _state.value
+        val trimmed = raw.trim()
+        // First check full CommandRegistry (supports D=DIMLINEAR, ZW, LA, LON, LOFF, LLK, LUL, RAD, DIA, etc.)
+        if (trimmed.isNotEmpty() && !trimmed.contains(",") && !trimmed.startsWith("@") && trimmed.toDoubleOrNull() == null) {
+            val upper = trimmed.uppercase()
+            if (upper == "LAST" || upper == "REPEAT") {
+                repeatLastCommand(viewW, viewH)
+                return
+            }
+            val desc = CommandRegistry.findByNameOrAlias(trimmed)
+            if (desc != null && upper !in setOf("U", "UNDO", "REDO", "ESC", "CANCEL", "DONE", "ENTER", "CLOSE", "CL")) {
+                executeCommandDescriptor(desc, viewW, viewH)
+                return
+            }
+        }
         when (val parsed = CadCommandParser.parse(raw, st.pendingPoints.lastOrNull() ?: st.cursorWorld)) {
             is ParsedCliInput.SwitchTool -> selectTool(parsed.tool)
-            is ParsedCliInput.Point -> onCanvasTap(parsed.point, 12.0 / st.viewport.zoom.coerceAtLeast(0.1f))
+            is ParsedCliInput.Point -> onCanvasTap(parsed.point, 12.0 / st.viewport.zoom.coerceAtLeast(0.1f), viewW, viewH)
             is ParsedCliInput.Scalar -> {
                 val anchor = st.pendingPoints.lastOrNull()
                 when (st.activeTool) {
@@ -804,10 +1284,9 @@ class CadEditorViewModel(
                         log("Fillet radius set to ${parsed.value}")
                     }
                     CadTool.LINE -> if (anchor != null) {
-                        val end = anchor + Vec2(parsed.value, 0.0)
-                        val e = LineEntity(layerName = st.document.currentLayerName, start = anchor, end = end)
-                        pushDocument(st.document.copy(entities = st.document.entities + e), "LINE length=${parsed.value}")
-                        _state.update { it.copy(pendingPoints = listOf(end)) }
+                        val ang = st.lineInputState.angleText.toDoubleOrNull() ?: 0.0
+                        activeLineCommand?.submitPolar(parsed.value, ang)
+                            ?: onLineConfirmInput()
                     }
                     else -> log("Value: ${parsed.value}")
                 }
@@ -821,7 +1300,7 @@ class CadEditorViewModel(
             ParsedCliInput.ToggleGrid -> toggleGrid()
             ParsedCliInput.ToggleOrtho -> toggleOrtho()
             ParsedCliInput.ToggleSnap -> toggleSnap()
-            is ParsedCliInput.Unknown -> log("Unknown command '${parsed.text}'. Try L, PL, C, REC, M, CO, TR, DIM, Z.")
+            is ParsedCliInput.Unknown -> log("Unknown command '${parsed.text}'. Tap COMMAND or try L, PL, C, REC, M, CO, TR, D, ZW.")
         }
     }
 

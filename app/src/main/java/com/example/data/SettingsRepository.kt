@@ -26,7 +26,9 @@ data class CadSettings(
     val autosaveIntervalSec: Int = 60,
     val defaultTextHeight: Double = 12.0,
     val defaultFilletRadius: Double = 12.0,
-    val defaultOffsetDist: Double = 15.0
+    val defaultOffsetDist: Double = 15.0,
+    val favoriteCommandIds: Set<String> = emptySet(),
+    val recentCommandIds: List<String> = emptyList()
 )
 
 class SettingsRepository(private val context: Context) {
@@ -48,6 +50,8 @@ class SettingsRepository(private val context: Context) {
         val TEXT_HEIGHT = doublePreferencesKey("text_height")
         val FILLET_RADIUS = doublePreferencesKey("fillet_radius")
         val OFFSET_DIST = doublePreferencesKey("offset_dist")
+        val FAVORITE_COMMANDS = stringPreferencesKey("favorite_commands")
+        val RECENT_COMMANDS = stringPreferencesKey("recent_commands")
     }
 
     val settingsFlow: Flow<CadSettings> = context.cadDataStore.data.map { p ->
@@ -69,7 +73,11 @@ class SettingsRepository(private val context: Context) {
             autosaveIntervalSec = p[Keys.AUTOSAVE_SEC] ?: 60,
             defaultTextHeight = p[Keys.TEXT_HEIGHT] ?: 12.0,
             defaultFilletRadius = p[Keys.FILLET_RADIUS] ?: 12.0,
-            defaultOffsetDist = p[Keys.OFFSET_DIST] ?: 15.0
+            defaultOffsetDist = p[Keys.OFFSET_DIST] ?: 15.0,
+            favoriteCommandIds = p[Keys.FAVORITE_COMMANDS]
+                ?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: emptySet(),
+            recentCommandIds = p[Keys.RECENT_COMMANDS]
+                ?.split(",")?.filter { it.isNotBlank() } ?: emptyList()
         )
     }
 
@@ -91,7 +99,11 @@ class SettingsRepository(private val context: Context) {
                 autosaveIntervalSec = p[Keys.AUTOSAVE_SEC] ?: 60,
                 defaultTextHeight = p[Keys.TEXT_HEIGHT] ?: 12.0,
                 defaultFilletRadius = p[Keys.FILLET_RADIUS] ?: 12.0,
-                defaultOffsetDist = p[Keys.OFFSET_DIST] ?: 15.0
+                defaultOffsetDist = p[Keys.OFFSET_DIST] ?: 15.0,
+                favoriteCommandIds = p[Keys.FAVORITE_COMMANDS]
+                    ?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: emptySet(),
+                recentCommandIds = p[Keys.RECENT_COMMANDS]
+                    ?.split(",")?.filter { it.isNotBlank() } ?: emptyList()
             )
             val next = transform(current)
             p[Keys.DEFAULT_UNIT] = next.defaultUnit.name
@@ -110,6 +122,8 @@ class SettingsRepository(private val context: Context) {
             p[Keys.TEXT_HEIGHT] = next.defaultTextHeight
             p[Keys.FILLET_RADIUS] = next.defaultFilletRadius
             p[Keys.OFFSET_DIST] = next.defaultOffsetDist
+            p[Keys.FAVORITE_COMMANDS] = next.favoriteCommandIds.joinToString(",")
+            p[Keys.RECENT_COMMANDS] = next.recentCommandIds.joinToString(",")
         }
     }
 }

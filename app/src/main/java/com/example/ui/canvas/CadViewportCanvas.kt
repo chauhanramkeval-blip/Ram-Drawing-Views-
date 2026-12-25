@@ -230,8 +230,18 @@ fun CadViewportCanvas(
         }
 
         // 7. Crosshair cursor
-        val curScreen = toScreen(state.cursorWorld)
-        drawCrosshair(curScreen, state.crosshairFullScreen, state.dynamicInput, state.cursorWorld, doc.unit, textPaint)
+        val isLineMode = state.activeTool == CadTool.LINE
+        val targetWorld = if (isLineMode && state.previewEndPoint != null) state.previewEndPoint else state.cursorWorld
+        val curScreen = toScreen(targetWorld)
+        drawCrosshair(
+            pos = curScreen,
+            fullScreen = state.crosshairFullScreen || isLineMode,
+            dynamicInput = state.dynamicInput,
+            world = targetWorld,
+            unit = doc.unit,
+            textPaint = textPaint,
+            whiteLineCrosshair = isLineMode
+        )
     }
 }
 
@@ -542,12 +552,45 @@ private fun DrawScope.drawRubberbandPreview(
 ) {
     val pts = state.pendingPoints
     if (pts.isEmpty()) return
-    val cur = state.cursorWorld
+    val isLineMode = state.activeTool == CadTool.LINE
+    val cur = if (isLineMode && state.previewEndPoint != null) state.previewEndPoint else state.cursorWorld
     val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
-    val previewColor = CadCyan.copy(alpha = 0.85f)
+    val previewColor = if (isLineMode) CadTurquoise else CadCyan.copy(alpha = 0.85f)
+
+    if (state.specialMode == com.example.ui.viewmodel.SpecialCommandMode.ZOOM_WINDOW) {
+        val verts = CadGeometry.rectangleVertices(pts[0], cur)
+        val p = Path().apply {
+            val p0 = toScreen(verts[0]); moveTo(p0.x, p0.y)
+            verts.drop(1).forEach { val sp = toScreen(it); lineTo(sp.x, sp.y) }
+            close()
+        }
+        drawPath(p, CadBlue.copy(alpha = 0.14f))
+        drawPath(p, CadBlue, style = Stroke(2f, pathEffect = dash))
+        return
+    }
 
     when (state.activeTool) {
-        CadTool.LINE, CadTool.RAY, CadTool.XLINE, CadTool.DIM_LINEAR, CadTool.DIM_ALIGNED,
+        CadTool.LINE -> {
+            val startWorld = pts.last()
+            val a = toScreen(startWorld)
+            val b = toScreen(cur)
+            // Crisp real-time preview line + subtle cyan endpoint handle
+            drawLine(previewColor, a, b, strokeWidth = 2.6f, pathEffect = if (state.lineInputState.isManuallyEdited) null else dash)
+            drawCircle(CadCyan, 5.5f, b, style = Stroke(2f))
+            val d = startWorld.distanceTo(cur)
+            val angleDeg = Math.toDegrees(atan2(cur.y - startWorld.y, cur.x - startWorld.x))
+            val label = "${"%.1f".format(d)} ${state.document.unit.symbol}  ∠${"%.1f".format(angleDeg)}°"
+            textPaint.color = CadTurquoise.toArgb()
+            textPaint.textSize = 23f
+            val tw = textPaint.measureText(label)
+            val lx = ((a.x + b.x) * 0.5f - tw * 0.5f).coerceIn(10f, size.width - tw - 10f)
+            val ly = ((a.y + b.y) * 0.5f - 14f).coerceIn(28f, size.height - 14f)
+            drawRect(CadVoidBlack.copy(alpha = 0.82f), Offset(lx - 6f, ly - 20f), Size(tw + 12f, 26f))
+            drawIntoCanvas { c ->
+                c.nativeCanvas.drawText(label, lx, ly, textPaint)
+            }
+        }
+        CadTool.RAY, CadTool.XLINE, CadTool.DIM_LINEAR, CadTool.DIM_ALIGNED,
         CadTool.MEASURE_DIST, CadTool.LEADER, CadTool.MLEADER, CadTool.MOVE, CadTool.COPY,
         CadTool.ROTATE, CadTool.MIRROR, CadTool.SCALE, CadTool.STRETCH -> {
             val a = toScreen(pts.last()); val b = toScreen(cur)
@@ -641,25 +684,29 @@ private fun DrawScope.drawCrosshair(
     dynamicInput: Boolean,
     world: Vec2,
     unit: CadUnit,
-    textPaint: Paint
+    textPaint: Paint,
+    whiteLineCrosshair: Boolean = false
 ) {
-    val col = CadCyan.copy(alpha = 0.65f)
+    val col = if (whiteLineCrosshair) Color.White else CadCyan.copy(alpha = 0.65f)
     if (fullScreen) {
-        drawLine(col.copy(alpha = 0.35f), Offset(0f, pos.y), Offset(size.width, pos.y), 1f)
-        drawLine(col.copy(alpha = 0.35f), Offset(pos.x, 0f), Offset(pos.x, size.height), 1f)
+        drawLine(col.copy(alpha = if (whiteLineCrosshair) 0.55f else 0.35f), Offset(0f, pos.y), Offset(size.width, pos.y), if (whiteLineCrosshair) 1.2f else 1f)
+        drawLine(col.copy(alpha = if (whiteLineCrosshair) 0.55f else 0.35f), Offset(pos.x, 0f), Offset(pos.x, size.height), if (whiteLineCrosshair) 1.2f else 1f)
     } else {
         drawLine(col, Offset(pos.x - 24f, pos.y), Offset(pos.x + 24f, pos.y), 1.4f)
         drawLine(col, Offset(pos.x, pos.y - 24f), Offset(pos.x, pos.y + 24f), 1.4f)
     }
-    drawRect(col, Offset(pos.x - 4f, pos.y - 4f), Size(8f, 8f), style = Stroke(1.3f))
-    if (dynamicInput) {
+    drawRect(col, Offset(pos.x - 4.5f, pos.y - 4.5f), Size(9f, 9f), style = Stroke(if (whiteLineCrosshair) 1.6f else 1.3f))
+    if (dynamicInput || whiteLineCrosshair) {
         val label = "${"%.1f".format(world.x)}, ${"%.1f".format(world.y)} ${unit.symbol}"
-        textPaint.color = CadTextPrimary.toArgb()
+        textPaint.color = if (whiteLineCrosshair) CadCyan.toArgb() else CadTextPrimary.toArgb()
         textPaint.textSize = 20f
         val tw = textPaint.measureText(label)
         val bx = (pos.x + 16f).coerceAtMost(size.width - tw - 24f)
         val by = (pos.y + 34f).coerceAtMost(size.height - 16f)
-        drawRect(CadCharcoal.copy(alpha = 0.88f), Offset(bx - 6f, by - 21f), Size(tw + 12f, 28f))
+        drawRect(CadCharcoal.copy(alpha = 0.90f), Offset(bx - 6f, by - 21f), Size(tw + 12f, 28f))
+        if (whiteLineCrosshair) {
+            drawRect(CadCyan.copy(alpha = 0.65f), Offset(bx - 6f, by - 21f), Size(tw + 12f, 28f), style = Stroke(1f))
+        }
         drawIntoCanvas { c -> c.nativeCanvas.drawText(label, bx, by, textPaint) }
     }
 }

@@ -33,12 +33,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.example.cad.command.CommandRegistry
 import com.example.cad.model.*
 import com.example.ui.canvas.CadViewportCanvas
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.CadEditorViewModel
 import com.example.ui.viewmodel.EditorUiState
+import com.example.ui.viewmodel.SpecialCommandMode
 
 private val ribbonTabs = listOf(
     "File", "Edit", "View", "Insert", "Draw", "Modify", "Annotate", "Layers", "Tools", "Settings"
@@ -65,10 +67,14 @@ fun CadEditorScreen(
     var showContextMenu by remember { mutableStateOf(false) }
     var showSaveAsDialog by remember { mutableStateOf(false) }
     var showCommandHistory by remember { mutableStateOf(false) }
+    var showCommandPanel by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(drawingId) {
         viewModel.openDocument(drawingId, canvasSize.width.toFloat(), canvasSize.height.toFloat())
+    }
+    LaunchedEffect(state.openLayersRequestId) {
+        if (state.openLayersRequestId > 0) showLayers = true
     }
     LaunchedEffect(state.toastMessage) {
         state.toastMessage?.let {
@@ -88,12 +94,36 @@ fun CadEditorScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         modifier = Modifier.onPreviewKeyEvent { keyEvent ->
             if (keyEvent.type == KeyEventType.KeyDown) {
+                val isLineMode = state.activeTool == CadTool.LINE
                 when {
                     keyEvent.isCtrlPressed && keyEvent.key == Key.Z -> { viewModel.undo(); true }
                     keyEvent.isCtrlPressed && keyEvent.key == Key.Y -> { viewModel.redo(); true }
                     keyEvent.isCtrlPressed && keyEvent.key == Key.S -> { viewModel.saveDrawing(); true }
                     keyEvent.key == Key.Escape -> { viewModel.cancelActiveTool(); true }
                     keyEvent.key == Key.Delete -> { viewModel.deleteSelected(); true }
+                    isLineMode && commandText.isEmpty() -> {
+                        when (keyEvent.key) {
+                            Key.Zero, Key.NumPad0 -> { viewModel.onLineKeypadDigit('0'); true }
+                            Key.One, Key.NumPad1 -> { viewModel.onLineKeypadDigit('1'); true }
+                            Key.Two, Key.NumPad2 -> { viewModel.onLineKeypadDigit('2'); true }
+                            Key.Three, Key.NumPad3 -> { viewModel.onLineKeypadDigit('3'); true }
+                            Key.Four, Key.NumPad4 -> { viewModel.onLineKeypadDigit('4'); true }
+                            Key.Five, Key.NumPad5 -> { viewModel.onLineKeypadDigit('5'); true }
+                            Key.Six, Key.NumPad6 -> { viewModel.onLineKeypadDigit('6'); true }
+                            Key.Seven, Key.NumPad7 -> { viewModel.onLineKeypadDigit('7'); true }
+                            Key.Eight, Key.NumPad8 -> { viewModel.onLineKeypadDigit('8'); true }
+                            Key.Nine, Key.NumPad9 -> { viewModel.onLineKeypadDigit('9'); true }
+                            Key.Period, Key.NumPadDot -> { viewModel.onLineKeypadDecimal(); true }
+                            Key.Minus, Key.NumPadSubtract -> { viewModel.onLineKeypadMinus(); true }
+                            Key.Backspace -> { viewModel.onLineKeypadBackspace(); true }
+                            Key.Enter, Key.NumPadEnter -> {
+                                if (state.lineInputState.isManuallyEdited) viewModel.onLineConfirmInput()
+                                else viewModel.finishActiveTool()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
                     keyEvent.key == Key.Enter && commandText.isEmpty() -> { viewModel.finishActiveTool(); true }
                     else -> false
                 }
@@ -242,7 +272,7 @@ fun CadEditorScreen(
                     CadViewportCanvas(
                         state = state,
                         onCanvasSize = { canvasSize = it },
-                        onTapWorld = { p, r -> viewModel.onCanvasTap(p, r) },
+                        onTapWorld = { p, r -> viewModel.onCanvasTap(p, r, canvasSize.width.toFloat(), canvasSize.height.toFloat()) },
                         onCursorMove = { p, r -> viewModel.updateCursor(p, r) },
                         onPanScreen = { dx, dy -> viewModel.panByScreenDelta(dx, dy) },
                         onZoomScreen = { z, fx, fy, w, h -> viewModel.zoomAround(z, fx, fy, w, h) },
@@ -250,31 +280,57 @@ fun CadEditorScreen(
                     )
                 }
 
-                // Active tool prompt pill (top-left)
+                // Turquoise Step-by-Step Instruction Banner for LINE / Special Modes, or Standard Tool Prompt
+                val isLineMode = state.activeTool == CadTool.LINE
+                val instructionText = when {
+                    isLineMode -> state.commandState.instructionText.ifEmpty { "Specify first point" }
+                    state.specialMode != SpecialCommandMode.NONE -> state.commandState.instructionText
+                    else -> state.activeTool.promptHint
+                }
+                val bannerTitle = when {
+                    isLineMode -> "LINE" + (if (state.lineSegmentCount > 0) " • ${state.lineSegmentCount} seg" else "")
+                    state.specialMode != SpecialCommandMode.NONE -> state.activeCommandName ?: "COMMAND"
+                    else -> state.activeTool.command + (if (state.selectedIds.isNotEmpty()) " • ${state.selectedIds.size} sel" else "")
+                }
+
                 Surface(
-                    color = CadCharcoal.copy(alpha = 0.88f),
+                    color = if (isLineMode || state.specialMode != SpecialCommandMode.NONE) {
+                        CadTurquoiseContainer.copy(alpha = 0.94f)
+                    } else {
+                        CadCharcoal.copy(alpha = 0.88f)
+                    },
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(10.dp)
-                        .border(1.dp, CadBorder, RoundedCornerShape(10.dp))
+                        .border(
+                            1.dp,
+                            if (isLineMode || state.specialMode != SpecialCommandMode.NONE) CadTurquoise else CadBorder,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .testTag("editor_instruction_banner")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (state.activeOsnap != null) CadTurquoise else CadCyan))
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (isLineMode || state.activeOsnap != null) CadTurquoise else CadCyan)
+                        )
                         Column {
                             Text(
-                                text = state.activeTool.command + (if (state.selectedIds.isNotEmpty()) " • ${state.selectedIds.size} sel" else ""),
+                                text = bannerTitle,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = CadCyan
+                                color = if (isLineMode || state.specialMode != SpecialCommandMode.NONE) CadTurquoise else CadCyan
                             )
                             Text(
-                                text = state.activeTool.promptHint,
+                                text = instructionText,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = CadTextSecondary,
+                                color = if (isLineMode) Color.White else CadTextSecondary,
                                 maxLines = 1
                             )
                         }
@@ -341,30 +397,30 @@ fun CadEditorScreen(
                     }
                 }
 
-                // Expandable Command History Log
+                // Floating Collapsible LINE Dynamic Input & Numeric Keypad Panel
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = showCommandHistory,
+                    visible = state.activeTool == CadTool.LINE,
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp)
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
                 ) {
-                    Surface(
-                        color = CadCharcoal.copy(alpha = 0.94f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth(0.92f)
-                            .border(1.dp, CadBorder, RoundedCornerShape(10.dp))
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("COMMAND LOG", style = MaterialTheme.typography.labelSmall, color = CadCyan)
-                                Text("Close", style = MaterialTheme.typography.labelSmall, color = CadTextSecondary, modifier = Modifier.clickable { showCommandHistory = false })
-                            }
-                            state.commandHistory.takeLast(6).forEach { line ->
-                                Text(line, style = MaterialTheme.typography.labelSmall, color = CadTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
+                    LineNumericInputPanel(
+                        inputState = state.lineInputState,
+                        instructionText = state.commandState.instructionText.ifEmpty { "Specify first point" },
+                        segmentCount = state.lineSegmentCount,
+                        onSelectField = { viewModel.onLineFieldSelected(it) },
+                        onFieldTextChange = { f, v -> viewModel.onLineFieldTextChanged(f, v) },
+                        onToggleExpanded = { viewModel.onLineToggleKeypadExpanded() },
+                        onDigit = { viewModel.onLineKeypadDigit(it) },
+                        onDecimal = { viewModel.onLineKeypadDecimal() },
+                        onMinusOrSign = { viewModel.onLineKeypadMinus() },
+                        onBackspace = { viewModel.onLineKeypadBackspace() },
+                        onReverseDirection = { viewModel.onLineReverseDirection() },
+                        onConfirm = { viewModel.onLineConfirmInput() },
+                        onFinish = { viewModel.finishActiveTool() },
+                        onUndoSegment = { viewModel.onLineUndoLastSegment() },
+                        onCancel = { viewModel.cancelActiveTool() }
+                    )
                 }
 
                 // Long-Press Context Menu
@@ -374,6 +430,7 @@ fun CadEditorScreen(
                     modifier = Modifier.background(CadSurfaceHighest)
                 ) {
                     DropdownMenuItem(text = { Text("Finish / Enter") }, leadingIcon = { Icon(Icons.Outlined.Check, null) }, onClick = { showContextMenu = false; viewModel.finishActiveTool() })
+                    DropdownMenuItem(text = { Text("Repeat Last") }, leadingIcon = { Icon(Icons.Outlined.Replay, null) }, onClick = { showContextMenu = false; viewModel.repeatLastCommand(canvasSize.width.toFloat(), canvasSize.height.toFloat()) })
                     DropdownMenuItem(text = { Text("Properties") }, leadingIcon = { Icon(Icons.Outlined.Tune, null) }, onClick = { showContextMenu = false; showProperties = true })
                     DropdownMenuItem(text = { Text("Zoom Extents") }, leadingIcon = { Icon(Icons.Outlined.FitScreen, null) }, onClick = { showContextMenu = false; viewModel.zoomExtents(canvasSize.width.toFloat(), canvasSize.height.toFloat()) })
                     DropdownMenuItem(text = { Text("Measure Distance") }, leadingIcon = { Icon(Icons.Outlined.Straighten, null) }, onClick = { showContextMenu = false; viewModel.selectTool(CadTool.MEASURE_DIST) })
@@ -389,29 +446,42 @@ fun CadEditorScreen(
                     .background(CadSurface)
                     .navigationBarsPadding()
             ) {
-                // Command Line Bar
+                // Command Line Bar + COMMAND Panel Button
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
+                        .height(48.dp)
                         .background(CadCanvasDark)
-                        .padding(horizontal = 10.dp),
+                        .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "CMD:",
-                        style = CadMonoStyle,
-                        color = CadCyan,
-                        modifier = Modifier.clickable { showCommandHistory = !showCommandHistory }
-                    )
+                    Surface(
+                        color = CadCyanContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .border(1.dp, CadCyan.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
+                            .clickable { showCommandPanel = true }
+                            .testTag("bottom_command_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Outlined.Terminal, "Open commands", tint = CadCyan, modifier = Modifier.size(16.dp))
+                            Text("COMMAND", style = MaterialTheme.typography.labelSmall, color = CadCyan)
+                        }
+                    }
                     Spacer(Modifier.width(8.dp))
                     Box(modifier = Modifier.weight(1f)) {
                         if (commandText.isEmpty()) {
                             Text(
-                                text = "Type L, C, REC, M, TR, DIM, @50,20, Z...",
+                                text = "L, PL, C, REC, M, CO, TR, D, ZW...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = CadTextTertiary,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         BasicTextField(
@@ -427,6 +497,20 @@ fun CadEditorScreen(
                             }),
                             modifier = Modifier.fillMaxWidth().testTag("command_line_input")
                         )
+                    }
+                    if (state.lastCommandId != null) {
+                        IconButton(
+                            onClick = { viewModel.repeatLastCommand(canvasSize.width.toFloat(), canvasSize.height.toFloat()) },
+                            modifier = Modifier.testTag("bottom_repeat_button")
+                        ) {
+                            Icon(Icons.Outlined.Replay, "Repeat last command", tint = CadTurquoise, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    IconButton(
+                        onClick = { showCommandHistory = true },
+                        modifier = Modifier.testTag("bottom_history_button")
+                    ) {
+                        Icon(Icons.Outlined.History, "Command history", tint = CadTextSecondary, modifier = Modifier.size(18.dp))
                     }
                     IconButton(
                         onClick = {
@@ -452,7 +536,7 @@ fun CadEditorScreen(
                     Text(
                         text = "${"%.1f".format(state.cursorWorld.x)}, ${"%.1f".format(state.cursorWorld.y)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = CadTextPrimary,
+                        color = CadCyan,
                         modifier = Modifier
                             .background(CadSurfaceHigh, RoundedCornerShape(6.dp))
                             .padding(horizontal = 8.dp, vertical = 5.dp)
@@ -518,6 +602,35 @@ fun CadEditorScreen(
         )
     }
     if (showHelp) HelpAndSdkDialog { showHelp = false }
+    if (showCommandPanel) {
+        CommandSelectionPanel(
+            favoriteIds = state.favoriteCommandIds,
+            recentIds = state.recentCommandIds,
+            lastCommand = state.lastCommandId?.let { CommandRegistry.findById(it) },
+            onSelectCommand = { desc ->
+                viewModel.executeCommandDescriptor(desc, canvasSize.width.toFloat(), canvasSize.height.toFloat())
+            },
+            onToggleFavorite = { viewModel.toggleFavoriteCommand(it) },
+            onRepeatLast = { viewModel.repeatLastCommand(canvasSize.width.toFloat(), canvasSize.height.toFloat()) },
+            onOpenHistory = { showCommandHistory = true },
+            onDismiss = { showCommandPanel = false }
+        )
+    }
+    if (showCommandHistory) {
+        CommandHistorySheet(
+            entries = state.structuredHistory,
+            canUndo = state.canUndo,
+            canRedo = state.canRedo,
+            activeCommandName = state.activeCommandName,
+            onUndo = { viewModel.undo() },
+            onRedo = { viewModel.redo() },
+            onRepeatLast = { viewModel.repeatLastCommand(canvasSize.width.toFloat(), canvasSize.height.toFloat()) },
+            onRepeatEntry = { entry -> viewModel.repeatHistoryEntry(entry, canvasSize.width.toFloat(), canvasSize.height.toFloat()) },
+            onCancelActive = { viewModel.cancelActiveTool() },
+            onClearHistory = { viewModel.clearStructuredHistory() },
+            onDismiss = { showCommandHistory = false }
+        )
+    }
 
     state.pendingTextPrompt?.let { prompt ->
         var input by remember { mutableStateOf("") }
