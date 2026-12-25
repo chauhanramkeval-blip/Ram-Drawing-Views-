@@ -94,6 +94,7 @@ data class DwgEntityMetadata(
     val colorArgb: Long? = null, // null => BYLAYER
     val linetypeOverride: String? = null, // null => BYLAYER
     val lineWeightOverride: Int? = null, // null => BYLAYER
+    val transparencyOverridePercent: Int? = null, // null => BYLAYER
     val extendedData: Map<String, String> = emptyMap(),
     val isVisible: Boolean = true
 )

@@ -177,7 +177,12 @@ class DwgRenderer {
         linetypes: Map<String, DwgLinetype>,
         pixelsPerWorldUnit: Float
     ): DwgStrokeStyle {
-        val color = meta.colorArgb ?: layer?.argbColor ?: 0xFFFFFFFFL
+        val baseColor = meta.colorArgb ?: layer?.argbColor ?: 0xFFFFFFFFL
+        val transparency = (meta.transparencyOverridePercent ?: layer?.transparencyPercent ?: 0).coerceIn(0, 90)
+        val alphaFactor = (100 - transparency) / 100.0
+        val baseAlpha = ((baseColor ushr 24) and 0xFFL).toDouble()
+        val finalAlpha = (baseAlpha * alphaFactor).toLong().coerceIn(0L, 255L)
+        val color = (finalAlpha shl 24) or (baseColor and 0x00FFFFFFL)
         val weightHundredthsMm = meta.lineWeightOverride ?: layer?.lineWeightHundredthsMm ?: 25
         val widthPx = (weightHundredthsMm / 100f * 2.2f).coerceIn(1f, 8f)
         val ltName = meta.linetypeOverride ?: layer?.linetypeName ?: "Continuous"

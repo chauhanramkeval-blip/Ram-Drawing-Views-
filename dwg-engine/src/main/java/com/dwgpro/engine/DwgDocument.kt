@@ -23,6 +23,7 @@ class DwgDocument(
     private val linetypesMap = linkedMapOf<String, DwgLinetype>()
     private val dimStylesMap = linkedMapOf<String, DwgDimensionStyle>()
     private val layoutsList = mutableListOf<DwgLayout>()
+    private val imageRefsMap = linkedMapOf<String, DwgImageReference>()
     private val entitiesMap = linkedMapOf<String, DwgEntity>()
     private val selectedHandlesSet = linkedSetOf<String>()
 
@@ -45,6 +46,10 @@ class DwgDocument(
     fun linetypes(): List<DwgLinetype> = linetypesMap.values.toList()
     fun dimensionStyles(): List<DwgDimensionStyle> = dimStylesMap.values.toList()
     fun layouts(): List<DwgLayout> = layoutsList.sortedBy { it.tabOrder }
+    fun imageReferences(): List<DwgImageReference> = imageRefsMap.values.toList()
+    fun findLayer(name: String): DwgLayer? = layersMap[name]
+    fun findBlock(name: String): DwgBlock? = blocksMap[name]
+    fun findImageReference(name: String): DwgImageReference? = imageRefsMap[name]
     fun allEntities(): List<DwgEntity> = entitiesMap.values.toList()
     fun modelSpaceEntities(): List<DwgEntity> = entitiesMap.values.filter { it.meta.space == DwgSpace.MODEL }
     fun paperSpaceEntities(layoutName: String? = null): List<DwgEntity> =
@@ -100,6 +105,30 @@ class DwgDocument(
         layoutsList.removeAll { it.name.equals(layout.name, ignoreCase = true) }
         layoutsList.add(layout)
         isDirty = true
+    }
+
+    fun removeLayer(name: String): Boolean {
+        if (name == "0" || name == currentLayerName) return false
+        val removed = layersMap.remove(name) != null
+        if (removed) isDirty = true
+        return removed
+    }
+
+    fun removeBlock(name: String): Boolean {
+        val removed = blocksMap.remove(name) != null
+        if (removed) isDirty = true
+        return removed
+    }
+
+    fun upsertImageReference(ref: DwgImageReference) {
+        imageRefsMap[ref.name] = ref
+        isDirty = true
+    }
+
+    fun removeImageReference(name: String): Boolean {
+        val removed = imageRefsMap.remove(name) != null
+        if (removed) isDirty = true
+        return removed
     }
 
     // ---- Selection ----
@@ -209,6 +238,7 @@ class DwgDocument(
         colorArgb: Long? = null,
         linetypeOverride: String? = null,
         lineWeightOverride: Int? = null,
+        transparencyOverridePercent: Int? = null,
         isVisible: Boolean? = null
     ): Int {
         var count = 0
@@ -220,6 +250,8 @@ class DwgDocument(
                     colorArgb = colorArgb ?: m.colorArgb,
                     linetypeOverride = linetypeOverride ?: m.linetypeOverride,
                     lineWeightOverride = lineWeightOverride ?: m.lineWeightOverride,
+                    transparencyOverridePercent = transparencyOverridePercent?.coerceIn(0, 90)
+                        ?: m.transparencyOverridePercent,
                     isVisible = isVisible ?: m.isVisible
                 )
             )
@@ -262,6 +294,55 @@ class DwgDocument(
 
     fun markSaved() {
         isDirty = false
+    }
+
+    /** Immutable deep-table snapshot used by [DwgDatabase] undo/redo history. */
+    data class Snapshot(
+        val layers: Map<String, DwgLayer>,
+        val blocks: Map<String, DwgBlock>,
+        val textStyles: Map<String, DwgTextStyle>,
+        val linetypes: Map<String, DwgLinetype>,
+        val dimStyles: Map<String, DwgDimensionStyle>,
+        val layouts: List<DwgLayout>,
+        val imageRefs: Map<String, DwgImageReference>,
+        val entities: Map<String, DwgEntity>,
+        val selectedHandles: Set<String>,
+        val currentLayerName: String,
+        val activeSpace: DwgSpace,
+        val activeLayoutName: String,
+        val isDirty: Boolean
+    )
+
+    fun captureSnapshot(): Snapshot = Snapshot(
+        layers = LinkedHashMap(layersMap),
+        blocks = LinkedHashMap(blocksMap),
+        textStyles = LinkedHashMap(textStylesMap),
+        linetypes = LinkedHashMap(linetypesMap),
+        dimStyles = LinkedHashMap(dimStylesMap),
+        layouts = layoutsList.toList(),
+        imageRefs = LinkedHashMap(imageRefsMap),
+        entities = LinkedHashMap(entitiesMap),
+        selectedHandles = LinkedHashSet(selectedHandlesSet),
+        currentLayerName = currentLayerName,
+        activeSpace = activeSpace,
+        activeLayoutName = activeLayoutName,
+        isDirty = isDirty
+    )
+
+    fun restoreSnapshot(snapshot: Snapshot) {
+        layersMap.clear(); layersMap.putAll(snapshot.layers)
+        blocksMap.clear(); blocksMap.putAll(snapshot.blocks)
+        textStylesMap.clear(); textStylesMap.putAll(snapshot.textStyles)
+        linetypesMap.clear(); linetypesMap.putAll(snapshot.linetypes)
+        dimStylesMap.clear(); dimStylesMap.putAll(snapshot.dimStyles)
+        layoutsList.clear(); layoutsList.addAll(snapshot.layouts)
+        imageRefsMap.clear(); imageRefsMap.putAll(snapshot.imageRefs)
+        entitiesMap.clear(); entitiesMap.putAll(snapshot.entities)
+        selectedHandlesSet.clear(); selectedHandlesSet.addAll(snapshot.selectedHandles)
+        currentLayerName = snapshot.currentLayerName
+        activeSpace = snapshot.activeSpace
+        activeLayoutName = snapshot.activeLayoutName
+        isDirty = snapshot.isDirty
     }
 
     private fun nextHandle(): String =

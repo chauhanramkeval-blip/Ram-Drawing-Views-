@@ -13,6 +13,7 @@ data class DwgLayer(
     val argbColor: Long = 0xFFFFFFFFL,
     val lineWeightHundredthsMm: Int = 25,
     val linetypeName: String = "Continuous",
+    val transparencyPercent: Int = 0, // 0 = opaque, 90 = max AutoCAD transparency
     val isVisible: Boolean = true,
     val isFrozen: Boolean = false,
     val isLocked: Boolean = false,

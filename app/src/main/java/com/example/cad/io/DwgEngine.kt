@@ -2,15 +2,18 @@ package com.example.cad.io
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.dwgpro.engine.DwgEngineManager
+import com.dwgpro.engine.DwgErrorHandler
 import com.example.cad.model.*
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Clean abstraction for plugging in a licensed native DWG SDK (e.g., ODA Drawings SDK or LibreDWG NDK).
- * Native binary DWG read/write is NOT faked: without a licensed SDK linked via JNI, DwgEngine
- * performs authentic DWG binary header parsing, version detection, and preview image extraction.
+ * Clean abstraction bridging `:app` to the genuine `:dwg-engine` module (ODA Drawings SDK or
+ * optional GPLv3 LibreDWG NDK). Native binary DWG read/write is NOT faked: without a licensed SDK
+ * linked via JNI, DwgEngine performs authentic DWG binary header parsing, version detection, and
+ * embedded preview image extraction.
  */
 interface DwgSdkAdapter {
     val sdkName: String
@@ -19,15 +22,27 @@ interface DwgSdkAdapter {
     fun writeDocumentToDwg(doc: CadDocument, targetVersion: String = "AC1032"): Result<ByteArray>
 }
 
-class UnlinkedOdaSdkAdapter : DwgSdkAdapter {
-    override val sdkName: String = "ODA Drawings SDK (Not Linked)"
-    override val isAvailable: Boolean = false
+class ManagedDwgSdkAdapter : DwgSdkAdapter {
+    override val sdkName: String
+        get() = DwgEngineManager.currentDiagnostics().activeBackendKind.displayName
 
-    override fun readDwgToDocument(bytes: ByteArray, documentId: String, fileName: String): Result<CadDocument> =
-        Result.failure(IllegalStateException("Native DWG database reading requires linking ODA Drawings SDK (.so + JNI license key). Export as DXF R2010/R2018 for full native editing."))
+    override val isAvailable: Boolean
+        get() = DwgEngineManager.currentDiagnostics().initialized &&
+            DwgEngineManager.currentDiagnostics().capabilities.supportsNativeRead
 
-    override fun writeDocumentToDwg(doc: CadDocument, targetVersion: String): Result<ByteArray> =
-        Result.failure(IllegalStateException("Native DWG binary writing requires linking a licensed ODA Drawings SDK. Use Save As DXF for lossless vector export."))
+    override fun readDwgToDocument(bytes: ByteArray, documentId: String, fileName: String): Result<CadDocument> {
+        val diag = DwgEngineManager.currentDiagnostics()
+        val msg = diag.lastError?.let { DwgErrorHandler.userFriendlyMessage(it) }
+            ?: "Native DWG database reading requires linking ODA Drawings SDK (C++/JNI + commercial license) or GPLv3 LibreDWG. See dwg-engine/README_SDK_SETUP.md."
+        return Result.failure(IllegalStateException(msg))
+    }
+
+    override fun writeDocumentToDwg(doc: CadDocument, targetVersion: String): Result<ByteArray> {
+        val diag = DwgEngineManager.currentDiagnostics()
+        val msg = diag.lastError?.let { DwgErrorHandler.userFriendlyMessage(it) }
+            ?: "Native DWG binary writing ($targetVersion) requires linking a licensed ODA Drawings SDK. Use Save As DXF for lossless vector export."
+        return Result.failure(IllegalStateException(msg))
+    }
 }
 
 enum class DwgPreviewFormat(val label: String) {
@@ -44,7 +59,7 @@ data class DwgPreviewData(
 
 object DwgEngine {
 
-    val adapter: DwgSdkAdapter = UnlinkedOdaSdkAdapter()
+    val adapter: DwgSdkAdapter = ManagedDwgSdkAdapter()
 
     // Official AutoCAD DWG Preview Image Data Start Sentinel (16 bytes)
     internal val PREVIEW_START_SENTINEL = byteArrayOf(
