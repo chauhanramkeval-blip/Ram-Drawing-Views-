@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">DWG Pro Editor</string>
+    <string name="app_tagline">Precision 2D &amp; 3D CAD Drafting</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_settings">Settings</string>
+    <string name="cd_new_drawing">New drawing</string>
+    <string name="cd_open_file">Open CAD file</string>
+    <string name="cd_hero_banner">Architectural CAD blueprint preview</string>
+    <string name="cd_empty_drawings">Blueprint drafting mat illustration</string>
+    <string name="cd_drawing_canvas">Interactive CAD drawing workspace</string>
+    <string name="cd_3d_canvas">Interactive 3D CAD viewport</string>
+</resources>

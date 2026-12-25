@@ -1,0 +1,763 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import com.example.cad.model.*
+import com.example.ui.canvas.CadViewportCanvas
+import com.example.ui.components.*
+import com.example.ui.theme.*
+import com.example.ui.viewmodel.CadEditorViewModel
+import com.example.ui.viewmodel.EditorUiState
+
+private val ribbonTabs = listOf(
+    "File", "Edit", "View", "Insert", "Draw", "Modify", "Annotate", "Layers", "Tools", "Settings"
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CadEditorScreen(
+    drawingId: String,
+    viewModel: CadEditorViewModel,
+    onBack: () -> Unit,
+    onOpen3D: () -> Unit,
+    onOpenExport: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val state by viewModel.state.collectAsState()
+    var canvasSize by remember { mutableStateOf(IntSize(1080, 1600)) }
+    var commandText by remember { mutableStateOf("") }
+    var showLayers by remember { mutableStateOf(false) }
+    var showProperties by remember { mutableStateOf(false) }
+    var showMeasure by remember { mutableStateOf(false) }
+    var showToolsExtras by remember { mutableStateOf(false) }
+    var showHelp by remember { mutableStateOf(false) }
+    var showContextMenu by remember { mutableStateOf(false) }
+    var showSaveAsDialog by remember { mutableStateOf(false) }
+    var showCommandHistory by remember { mutableStateOf(false) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(drawingId) {
+        viewModel.openDocument(drawingId, canvasSize.width.toFloat(), canvasSize.height.toFloat())
+    }
+    LaunchedEffect(state.toastMessage) {
+        state.toastMessage?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearToast()
+        }
+    }
+
+    val saveAsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/dxf")
+    ) { uri ->
+        if (uri != null) viewModel.saveDrawing(safUri = uri)
+    }
+
+    Scaffold(
+        containerColor = CadVoidBlack,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        modifier = Modifier.onPreviewKeyEvent { keyEvent ->
+            if (keyEvent.type == KeyEventType.KeyDown) {
+                when {
+                    keyEvent.isCtrlPressed && keyEvent.key == Key.Z -> { viewModel.undo(); true }
+                    keyEvent.isCtrlPressed && keyEvent.key == Key.Y -> { viewModel.redo(); true }
+                    keyEvent.isCtrlPressed && keyEvent.key == Key.S -> { viewModel.saveDrawing(); true }
+                    keyEvent.key == Key.Escape -> { viewModel.cancelActiveTool(); true }
+                    keyEvent.key == Key.Delete -> { viewModel.deleteSelected(); true }
+                    keyEvent.key == Key.Enter && commandText.isEmpty() -> { viewModel.finishActiveTool(); true }
+                    else -> false
+                }
+            } else false
+        }
+    ) { _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CadCharcoal)
+                .statusBarsPadding()
+        ) {
+            // 1. Compact Header Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .background(CadCharcoal)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("editor_back_button")) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = CadTextPrimary)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = state.document.name + (if (state.isDirty) " *" else ""),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = CadTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    if (state.document.isReadOnlyDwgStub) CadAmberContainer else CadCyanContainer,
+                                    RoundedCornerShape(4.dp)
+                                )
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = state.document.fileFormat,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.document.isReadOnlyDwgStub) CadAmber else CadCyan
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${state.document.entities.size} entities • Layer: ${state.document.currentLayerName}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CadTextTertiary,
+                        maxLines = 1
+                    )
+                }
+                IconButton(
+                    onClick = { viewModel.undo() },
+                    enabled = state.canUndo,
+                    modifier = Modifier.testTag("editor_undo_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.Undo, "Undo", tint = if (state.canUndo) CadTextPrimary else CadTextTertiary, modifier = Modifier.size(20.dp))
+                }
+                IconButton(
+                    onClick = { viewModel.redo() },
+                    enabled = state.canRedo,
+                    modifier = Modifier.testTag("editor_redo_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.Redo, "Redo", tint = if (state.canRedo) CadTextPrimary else CadTextTertiary, modifier = Modifier.size(20.dp))
+                }
+                IconButton(onClick = { viewModel.saveDrawing() }, modifier = Modifier.testTag("editor_save_button")) {
+                    Icon(Icons.Outlined.Save, "Save DXF", tint = if (state.isDirty) CadCyan else CadTextSecondary, modifier = Modifier.size(20.dp))
+                }
+                IconButton(onClick = onOpen3D, modifier = Modifier.testTag("editor_3d_button")) {
+                    Icon(Icons.Outlined.ViewInAr, "3D Workspace", tint = CadTurquoise, modifier = Modifier.size(21.dp))
+                }
+            }
+
+            // 2. Top Menu Tabs (File / Edit / View / Insert / Draw / Modify / Annotate / Layers / Tools / Settings)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CadSurface)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                ribbonTabs.forEach { tab ->
+                    val selected = state.activeMenuTab == tab
+                    Surface(
+                        color = if (selected) CadCyanContainer else Color.Transparent,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable {
+                                when (tab) {
+                                    "Layers" -> showLayers = true
+                                    "Settings" -> onOpenSettings()
+                                    else -> viewModel.setMenuTab(tab)
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("tab_${tab.lowercase()}")
+                    ) {
+                        Text(
+                            text = tab,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) CadCyan else CadTextSecondary
+                        )
+                    }
+                }
+            }
+
+            // 3. Context Tool Strip matching active tab
+            EditorRibbonContent(
+                activeTab = state.activeMenuTab,
+                state = state,
+                onSelectTool = { viewModel.selectTool(it) },
+                onSave = { viewModel.saveDrawing() },
+                onSaveAs = { showSaveAsDialog = true },
+                onExportSaf = { saveAsLauncher.launch("${state.document.name}.dxf") },
+                onOpenExportScreen = onOpenExport,
+                onOpen3D = onOpen3D,
+                onOpenLayers = { showLayers = true },
+                onOpenProperties = { showProperties = true },
+                onOpenMeasure = { showMeasure = true },
+                onOpenToolsExtras = { showToolsExtras = true },
+                onOpenHelp = { showHelp = true },
+                onZoomExtents = { viewModel.zoomExtents(canvasSize.width.toFloat(), canvasSize.height.toFloat()) },
+                onZoomBy = { f -> viewModel.zoomAround(f, canvasSize.width * 0.5f, canvasSize.height * 0.5f, canvasSize.width.toFloat(), canvasSize.height.toFloat()) },
+                onDeleteSelected = { viewModel.deleteSelected() },
+                onQuickSelectAll = { viewModel.selectByFilter(SelectionFilterType.ALL) },
+                onInsertBlock = { viewModel.insertBlock(it) }
+            )
+
+            // 4. Main Interactive CAD Drafting Canvas
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(CadVoidBlack)
+            ) {
+                if (state.isLoading) {
+                    CircularProgressIndicator(color = CadCyan, modifier = Modifier.align(Alignment.Center))
+                } else {
+                    CadViewportCanvas(
+                        state = state,
+                        onCanvasSize = { canvasSize = it },
+                        onTapWorld = { p, r -> viewModel.onCanvasTap(p, r) },
+                        onCursorMove = { p, r -> viewModel.updateCursor(p, r) },
+                        onPanScreen = { dx, dy -> viewModel.panByScreenDelta(dx, dy) },
+                        onZoomScreen = { z, fx, fy, w, h -> viewModel.zoomAround(z, fx, fy, w, h) },
+                        onLongPress = { _, _ -> showContextMenu = true }
+                    )
+                }
+
+                // Active tool prompt pill (top-left)
+                Surface(
+                    color = CadCharcoal.copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                        .border(1.dp, CadBorder, RoundedCornerShape(10.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (state.activeOsnap != null) CadTurquoise else CadCyan))
+                        Column {
+                            Text(
+                                text = state.activeTool.command + (if (state.selectedIds.isNotEmpty()) " • ${state.selectedIds.size} sel" else ""),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CadCyan
+                            )
+                            Text(
+                                text = state.activeTool.promptHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CadTextSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                // Live Measurement Banner
+                state.lastMeasurement?.let { m ->
+                    Surface(
+                        color = CadAmberContainer.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp)
+                            .border(1.dp, CadAmber.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                            .clickable { showMeasure = true }
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                            Text(m.title, style = MaterialTheme.typography.labelSmall, color = CadAmber)
+                            Text(m.primaryValue, style = CadMonoStyle, color = CadTextPrimary)
+                            Text(m.details, style = MaterialTheme.typography.labelSmall, color = CadTextSecondary)
+                        }
+                    }
+                }
+
+                // Floating CAD Utility Pill (Right side)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 8.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(CadCharcoal.copy(alpha = 0.88f))
+                        .border(1.dp, CadBorder, RoundedCornerShape(14.dp))
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    IconButton(onClick = { viewModel.selectTool(CadTool.SELECT) }) {
+                        Icon(Icons.Outlined.NearMe, "Select", tint = if (state.activeTool == CadTool.SELECT) CadCyan else CadTextSecondary, modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(onClick = { viewModel.selectTool(CadTool.PAN) }) {
+                        Icon(Icons.Outlined.PanTool, "Pan", tint = if (state.activeTool == CadTool.PAN) CadCyan else CadTextSecondary, modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(onClick = { viewModel.zoomExtents(canvasSize.width.toFloat(), canvasSize.height.toFloat()) }) {
+                        Icon(Icons.Outlined.FitScreen, "Zoom Extents", tint = CadTextSecondary, modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(onClick = { showProperties = true }) {
+                        Icon(Icons.Outlined.Tune, "Properties", tint = if (state.selectedIds.isNotEmpty()) CadAmber else CadTextSecondary, modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(onClick = { showLayers = true }) {
+                        Icon(Icons.Outlined.Layers, "Layers", tint = CadTextSecondary, modifier = Modifier.size(20.dp))
+                    }
+                    if (state.pendingPoints.isNotEmpty()) {
+                        IconButton(onClick = { viewModel.finishActiveTool() }) {
+                            Icon(Icons.Outlined.CheckCircle, "Finish", tint = CadTurquoise, modifier = Modifier.size(22.dp))
+                        }
+                        IconButton(onClick = { viewModel.cancelActiveTool() }) {
+                            Icon(Icons.Outlined.Close, "Cancel", tint = CadCoral, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    if (state.selectedIds.isNotEmpty()) {
+                        IconButton(onClick = { viewModel.deleteSelected() }) {
+                            Icon(Icons.Outlined.Delete, "Erase", tint = CadCoral, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+
+                // Expandable Command History Log
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showCommandHistory,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                ) {
+                    Surface(
+                        color = CadCharcoal.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth(0.92f)
+                            .border(1.dp, CadBorder, RoundedCornerShape(10.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("COMMAND LOG", style = MaterialTheme.typography.labelSmall, color = CadCyan)
+                                Text("Close", style = MaterialTheme.typography.labelSmall, color = CadTextSecondary, modifier = Modifier.clickable { showCommandHistory = false })
+                            }
+                            state.commandHistory.takeLast(6).forEach { line ->
+                                Text(line, style = MaterialTheme.typography.labelSmall, color = CadTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+
+                // Long-Press Context Menu
+                DropdownMenu(
+                    expanded = showContextMenu,
+                    onDismissRequest = { showContextMenu = false },
+                    modifier = Modifier.background(CadSurfaceHighest)
+                ) {
+                    DropdownMenuItem(text = { Text("Finish / Enter") }, leadingIcon = { Icon(Icons.Outlined.Check, null) }, onClick = { showContextMenu = false; viewModel.finishActiveTool() })
+                    DropdownMenuItem(text = { Text("Properties") }, leadingIcon = { Icon(Icons.Outlined.Tune, null) }, onClick = { showContextMenu = false; showProperties = true })
+                    DropdownMenuItem(text = { Text("Zoom Extents") }, leadingIcon = { Icon(Icons.Outlined.FitScreen, null) }, onClick = { showContextMenu = false; viewModel.zoomExtents(canvasSize.width.toFloat(), canvasSize.height.toFloat()) })
+                    DropdownMenuItem(text = { Text("Measure Distance") }, leadingIcon = { Icon(Icons.Outlined.Straighten, null) }, onClick = { showContextMenu = false; viewModel.selectTool(CadTool.MEASURE_DIST) })
+                    DropdownMenuItem(text = { Text("Erase Selection", color = CadCoral) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = CadCoral) }, onClick = { showContextMenu = false; viewModel.deleteSelected() })
+                    DropdownMenuItem(text = { Text("Cancel Tool") }, leadingIcon = { Icon(Icons.Outlined.Close, null) }, onClick = { showContextMenu = false; viewModel.cancelActiveTool() })
+                }
+            }
+
+            // 5. Bottom Toolbar: Command Line + Status Strip
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CadSurface)
+                    .navigationBarsPadding()
+            ) {
+                // Command Line Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .background(CadCanvasDark)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "CMD:",
+                        style = CadMonoStyle,
+                        color = CadCyan,
+                        modifier = Modifier.clickable { showCommandHistory = !showCommandHistory }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (commandText.isEmpty()) {
+                            Text(
+                                text = "Type L, C, REC, M, TR, DIM, @50,20, Z...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CadTextTertiary,
+                                maxLines = 1
+                            )
+                        }
+                        BasicTextField(
+                            value = commandText,
+                            onValueChange = { commandText = it },
+                            singleLine = true,
+                            textStyle = CadMonoStyle.copy(color = CadTextPrimary),
+                            cursorBrush = SolidColor(CadCyan),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = {
+                                viewModel.submitCommandLine(commandText, canvasSize.width.toFloat(), canvasSize.height.toFloat())
+                                commandText = ""
+                            }),
+                            modifier = Modifier.fillMaxWidth().testTag("command_line_input")
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            viewModel.submitCommandLine(commandText, canvasSize.width.toFloat(), canvasSize.height.toFloat())
+                            commandText = ""
+                        },
+                        modifier = Modifier.testTag("command_line_send")
+                    ) {
+                        Icon(Icons.Outlined.KeyboardReturn, "Run command", tint = CadCyan, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                // Bottom Status Row: Coordinates | Model/Layout | Grid | Snap | Ortho | Polar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${"%.1f".format(state.cursorWorld.x)}, ${"%.1f".format(state.cursorWorld.y)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CadTextPrimary,
+                        modifier = Modifier
+                            .background(CadSurfaceHigh, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                    StatusTogglePill(
+                        label = state.document.activeLayout.label,
+                        active = state.document.activeLayout == LayoutMode.LAYOUT1,
+                        activeColor = CadAmber,
+                        onClick = { viewModel.toggleLayout() }
+                    )
+                    StatusTogglePill("GRID", state.gridVisible, CadCyan) { viewModel.toggleGrid() }
+                    StatusTogglePill("SNAP", state.snapConfig.osnapEnabled, CadTurquoise) { viewModel.toggleSnap() }
+                    StatusTogglePill("ORTHO", state.snapConfig.orthoEnabled, CadCyan) { viewModel.toggleOrtho() }
+                    StatusTogglePill("POLAR", state.snapConfig.polarEnabled, CadTurquoise) { viewModel.togglePolar() }
+                    StatusTogglePill(state.document.unit.symbol.uppercase(), true, CadViolet) { showMeasure = true }
+                }
+            }
+        }
+    }
+
+    // Modal Sheets & Dialogs
+    if (showLayers) {
+        LayerManagerSheet(
+            document = state.document,
+            onDismiss = { showLayers = false },
+            onSetCurrent = { viewModel.setCurrentLayer(it) },
+            onCreateLayer = { n, aci, lt, lw -> viewModel.createLayer(n, aci, lt, lw) },
+            onDeleteLayer = { viewModel.deleteLayer(it) },
+            onRenameLayer = { o, n -> viewModel.renameLayer(o, n) },
+            onUpdateLayer = { n, tx -> viewModel.updateLayer(n, tx) }
+        )
+    }
+    if (showProperties) {
+        PropertiesInspectorSheet(
+            document = state.document,
+            selectedIds = state.selectedIds,
+            onDismiss = { showProperties = false },
+            onUpdateEntity = { viewModel.updateEntity(it) },
+            onDeleteSelected = { viewModel.deleteSelected() }
+        )
+    }
+    if (showMeasure) {
+        MeasurementSheet(
+            unit = state.document.unit,
+            history = state.measurementHistory,
+            onChangeUnit = { viewModel.setUnit(it) },
+            onStartMeasureTool = { viewModel.selectTool(it) },
+            onDismiss = { showMeasure = false }
+        )
+    }
+    if (showToolsExtras) {
+        ToolsExtrasSheet(
+            document = state.document,
+            activeHatch = state.hatchPattern,
+            selectedCount = state.selectedIds.size,
+            onDismiss = { showToolsExtras = false },
+            onInsertBlock = { viewModel.insertBlock(it) },
+            onCreateBlock = { viewModel.createBlockFromSelection(it) },
+            onSelectHatch = { viewModel.setHatchPattern(it) },
+            onQuickSelect = { viewModel.selectByFilter(it) },
+            onApplyArray = { mode, r, c, rs, cs, pc -> viewModel.applyArray(mode, r, c, rs, cs, pc) },
+            onSetUcs = { o, rot -> viewModel.setUcsOrigin(o, rot) }
+        )
+    }
+    if (showHelp) HelpAndSdkDialog { showHelp = false }
+
+    state.pendingTextPrompt?.let { prompt ->
+        var input by remember { mutableStateOf("") }
+        var heightText by remember { mutableStateOf("14") }
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissTextPrompt() },
+            containerColor = CadSurfaceHighest,
+            title = { Text(if (prompt.isLeader) "Leader Callout" else if (prompt.isMultiline) "Multiline Text (MTEXT)" else "Single-Line Text") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        label = { Text("Text Content") },
+                        singleLine = !prompt.isMultiline,
+                        minLines = if (prompt.isMultiline) 3 else 1
+                    )
+                    OutlinedTextField(
+                        value = heightText,
+                        onValueChange = { heightText = it },
+                        label = { Text("Text Height") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.submitTextAnnotation(input, heightText.toDoubleOrNull() ?: 14.0) }) {
+                    Text("Place")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissTextPrompt() }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showSaveAsDialog) {
+        var newName by remember { mutableStateOf("${state.document.name}_v2") }
+        AlertDialog(
+            onDismissRequest = { showSaveAsDialog = false },
+            containerColor = CadSurfaceHighest,
+            title = { Text("Save As DXF") },
+            text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, label = { Text("Drawing Name") }) },
+            confirmButton = {
+                Button(onClick = { viewModel.saveDrawing(saveAsName = newName); showSaveAsDialog = false }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showSaveAsDialog = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun EditorRibbonContent(
+    activeTab: String,
+    state: EditorUiState,
+    onSelectTool: (CadTool) -> Unit,
+    onSave: () -> Unit,
+    onSaveAs: () -> Unit,
+    onExportSaf: () -> Unit,
+    onOpenExportScreen: () -> Unit,
+    onOpen3D: () -> Unit,
+    onOpenLayers: () -> Unit,
+    onOpenProperties: () -> Unit,
+    onOpenMeasure: () -> Unit,
+    onOpenToolsExtras: () -> Unit,
+    onOpenHelp: () -> Unit,
+    onZoomExtents: () -> Unit,
+    onZoomBy: (Float) -> Unit,
+    onDeleteSelected: () -> Unit,
+    onQuickSelectAll: () -> Unit,
+    onInsertBlock: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(58.dp)
+            .background(CadSurfaceHigh)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        when (activeTab) {
+            "File" -> {
+                RibbonButton("Save", Icons.Outlined.Save, onClick = onSave)
+                RibbonButton("Save As", Icons.Outlined.SaveAs, onClick = onSaveAs)
+                RibbonButton("Export DXF", Icons.Outlined.FileDownload, onClick = onExportSaf)
+                RibbonButton("PDF/Print", Icons.Outlined.PictureAsPdf, onClick = onOpenExportScreen)
+                RibbonButton("3D Studio", Icons.Outlined.ViewInAr, onClick = onOpen3D)
+                RibbonButton("SDK Info", Icons.Outlined.HelpOutline, onClick = onOpenHelp)
+            }
+            "Edit" -> {
+                RibbonButton("Select", Icons.Outlined.NearMe, state.activeTool == CadTool.SELECT) { onSelectTool(CadTool.SELECT) }
+                RibbonButton("Select All", Icons.Outlined.SelectAll, onClick = onQuickSelectAll)
+                RibbonButton("Erase", Icons.Outlined.Delete, state.activeTool == CadTool.ERASE, tint = CadCoral) {
+                    if (state.selectedIds.isNotEmpty()) onDeleteSelected() else onSelectTool(CadTool.ERASE)
+                }
+                RibbonButton("Props", Icons.Outlined.Tune, onClick = onOpenProperties)
+            }
+            "View" -> {
+                RibbonButton("Extents", Icons.Outlined.FitScreen, onClick = onZoomExtents)
+                RibbonButton("Zoom +", Icons.Outlined.ZoomIn) { onZoomBy(1.35f) }
+                RibbonButton("Zoom −", Icons.Outlined.ZoomOut) { onZoomBy(0.74f) }
+                RibbonButton("Pan", Icons.Outlined.PanTool, state.activeTool == CadTool.PAN) { onSelectTool(CadTool.PAN) }
+                RibbonButton("3D View", Icons.Outlined.ViewInAr, onClick = onOpen3D)
+                RibbonButton("Layers", Icons.Outlined.Layers, onClick = onOpenLayers)
+            }
+            "Insert" -> {
+                state.document.blocks.forEach { blk ->
+                    RibbonButton(blk.name.take(8), Icons.Outlined.Widgets) { onInsertBlock(blk.name) }
+                }
+                RibbonButton("Manage", Icons.Outlined.AddBox, onClick = onOpenToolsExtras)
+            }
+            "Draw" -> {
+                listOf(
+                    CadTool.LINE to Icons.Outlined.ShowChart,
+                    CadTool.PLINE to Icons.Outlined.Timeline,
+                    CadTool.CIRCLE to Icons.Outlined.Circle,
+                    CadTool.ARC to Icons.Outlined.Architecture,
+                    CadTool.RECTANGLE to Icons.Outlined.CropSquare,
+                    CadTool.POLYGON to Icons.Outlined.Hexagon,
+                    CadTool.ELLIPSE to Icons.Outlined.Lens,
+                    CadTool.SPLINE to Icons.Outlined.Gesture,
+                    CadTool.POINT to Icons.Outlined.FiberManualRecord,
+                    CadTool.RAY to Icons.Outlined.ArrowRightAlt,
+                    CadTool.XLINE to Icons.Outlined.HorizontalRule,
+                    CadTool.DONUT to Icons.Outlined.DonutLarge,
+                    CadTool.HATCH to Icons.Outlined.Texture,
+                    CadTool.BOUNDARY to Icons.Outlined.BorderOuter
+                ).forEach { (tool, icon) ->
+                    RibbonButton(tool.label, icon, state.activeTool == tool) { onSelectTool(tool) }
+                }
+            }
+            "Modify" -> {
+                listOf(
+                    CadTool.MOVE to Icons.Outlined.OpenWith,
+                    CadTool.COPY to Icons.Outlined.ContentCopy,
+                    CadTool.ROTATE to Icons.Outlined.RotateRight,
+                    CadTool.MIRROR to Icons.Outlined.Flip,
+                    CadTool.SCALE to Icons.Outlined.ZoomOutMap,
+                    CadTool.STRETCH to Icons.Outlined.Expand,
+                    CadTool.TRIM to Icons.Outlined.ContentCut,
+                    CadTool.EXTEND to Icons.Outlined.ArrowOutward,
+                    CadTool.OFFSET to Icons.Outlined.FilterNone,
+                    CadTool.FILLET to Icons.Outlined.RoundedCorner,
+                    CadTool.CHAMFER to Icons.Outlined.ChangeHistory,
+                    CadTool.BREAK to Icons.Outlined.LinkOff,
+                    CadTool.JOIN to Icons.Outlined.Link,
+                    CadTool.EXPLODE to Icons.Outlined.Grain,
+                    CadTool.ARRAY to Icons.Outlined.GridOn,
+                    CadTool.ALIGN to Icons.Outlined.AlignHorizontalLeft,
+                    CadTool.LENGTHEN to Icons.Outlined.Straighten,
+                    CadTool.ERASE to Icons.Outlined.Delete
+                ).forEach { (tool, icon) ->
+                    RibbonButton(tool.label, icon, state.activeTool == tool) { onSelectTool(tool) }
+                }
+            }
+            "Annotate" -> {
+                listOf(
+                    CadTool.DIM_LINEAR to Icons.Outlined.Straighten,
+                    CadTool.DIM_ALIGNED to Icons.Outlined.SquareFoot,
+                    CadTool.DIM_ANGULAR to Icons.Outlined.Architecture,
+                    CadTool.DIM_RADIUS to Icons.Outlined.RadioButtonChecked,
+                    CadTool.DIM_DIAMETER to Icons.Outlined.PanoramaFishEye,
+                    CadTool.DIM_ARC to Icons.Outlined.Waves,
+                    CadTool.DIM_ORDINATE to Icons.Outlined.PinDrop,
+                    CadTool.DIM_BASELINE to Icons.Outlined.FormatLineSpacing,
+                    CadTool.DIM_CONTINUE to Icons.Outlined.LinearScale,
+                    CadTool.TEXT to Icons.Outlined.TextFields,
+                    CadTool.MTEXT to Icons.Outlined.Notes,
+                    CadTool.LEADER to Icons.Outlined.CallMade,
+                    CadTool.MLEADER to Icons.Outlined.Comment
+                ).forEach { (tool, icon) ->
+                    RibbonButton(tool.label, icon, state.activeTool == tool) { onSelectTool(tool) }
+                }
+            }
+            "Tools" -> {
+                RibbonButton("Measure", Icons.Outlined.Straighten, onClick = onOpenMeasure)
+                RibbonButton("Distance", Icons.Outlined.LinearScale, state.activeTool == CadTool.MEASURE_DIST) { onSelectTool(CadTool.MEASURE_DIST) }
+                RibbonButton("Area", Icons.Outlined.Pentagon, state.activeTool == CadTool.MEASURE_AREA) { onSelectTool(CadTool.MEASURE_AREA) }
+                RibbonButton("Angle", Icons.Outlined.Architecture, state.activeTool == CadTool.MEASURE_ANGLE) { onSelectTool(CadTool.MEASURE_ANGLE) }
+                RibbonButton("Coords", Icons.Outlined.MyLocation, state.activeTool == CadTool.MEASURE_COORD) { onSelectTool(CadTool.MEASURE_COORD) }
+                RibbonButton("Blocks", Icons.Outlined.Widgets, onClick = onOpenToolsExtras)
+                RibbonButton("Properties", Icons.Outlined.Tune, onClick = onOpenProperties)
+                RibbonButton("3D Mode", Icons.Outlined.ViewInAr, onClick = onOpen3D)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RibbonButton(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean = false,
+    tint: Color = if (selected) CadCyan else CadTextPrimary,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (selected) CadCyanContainer else CadSurface,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .height(48.dp)
+            .widthIn(min = 56.dp)
+            .border(1.dp, if (selected) CadCyan else CadBorder, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .testTag("tool_${label.lowercase().replace(" ", "_")}")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.height(2.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = if (selected) CadCyan else CadTextSecondary, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun StatusTogglePill(
+    label: String,
+    active: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (active) activeColor.copy(alpha = 0.18f) else CadSurfaceHigh,
+        shape = RoundedCornerShape(6.dp),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .border(1.dp, if (active) activeColor.copy(alpha = 0.7f) else CadBorder, RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) activeColor else CadTextTertiary
+        )
+    }
+}
