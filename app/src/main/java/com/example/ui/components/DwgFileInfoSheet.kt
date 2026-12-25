@@ -24,6 +24,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.dwgpro.engine.DwgEngineManager
+import com.dwgpro.engine.DwgErrorHandler
+import com.dwgpro.engine.DwgVersionDetector
 import com.example.cad.io.DwgConversionService
 import com.example.cad.io.DwgEngine
 import com.example.cad.io.DwgLoadProgress
@@ -307,15 +310,43 @@ fun DwgFileInfoSheet(
             HorizontalDivider(color = CadBorder)
 
             if (header != null) {
+                val engineDiag = remember { DwgEngineManager.currentDiagnostics() }
+                val versionInfo = remember(header.signature, engineDiag.activeBackendKind) {
+                    DwgVersionDetector.evaluateSignature(header.signature, engineDiag.activeBackendKind)
+                }
+                val compatText = when {
+                    versionInfo.activeBackendReadSupported && versionInfo.activeBackendWriteSupported -> "Native Read + Write"
+                    versionInfo.activeBackendReadSupported -> "Native Read-Only"
+                    versionInfo.odaSupportedRead -> "Requires SDK (ODA R/W) or Auto-DXF"
+                    else -> "Unsupported / Conversion Required"
+                }
                 SheetInfoRow("Format", "${header.signature}  |  ${header.autoCadVersion}", CadTextPrimary)
+                SheetInfoRow("Compatibility", compatText, if (versionInfo.activeBackendReadSupported) CadTurquoise else CadAmber)
                 SheetInfoRow("File Size", sizeText, CadTextPrimary)
                 SheetInfoRow("Preview", previewLabel, if (previewBitmap != null) CadTurquoise else CadTextSecondary)
                 SheetInfoRow("Sections", if (header.sectionCount > 0) "${header.sectionCount} detected" else "Container packed", CadTextSecondary)
                 SheetInfoRow("Maintenance", "v${header.maintenanceVersion}  •  Code Page ${header.codePage}", CadTextSecondary)
                 SheetInfoRow(
-                    "Native Engine",
+                    "CAD Engine",
+                    engineDiag.activeBackendKind.displayName,
+                    if (engineDiag.initialized) CadTurquoise else CadAmber
+                )
+                SheetInfoRow(
+                    "ABI Target",
+                    engineDiag.configuredAbis.joinToString(", ").ifBlank { "arm64-v8a" },
+                    CadTextSecondary
+                )
+                engineDiag.lastError?.let { err ->
+                    SheetInfoRow(
+                        "Engine Status",
+                        DwgErrorHandler.userFriendlyMessage(err),
+                        CadAmber
+                    )
+                }
+                SheetInfoRow(
+                    "Native Bridge",
                     LibreDwgNativeBridge.engineName,
-                    if (LibreDwgNativeBridge.isNativeAvailable) CadTurquoise else CadAmber
+                    if (LibreDwgNativeBridge.isNativeAvailable) CadTurquoise else CadTextTertiary
                 )
                 SheetInfoRow(
                     "Auto-DXF API",

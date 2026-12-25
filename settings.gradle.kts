@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 rootProject.name = "Ram Drawing"
 
 include(":app")
+include(":dwg-engine")

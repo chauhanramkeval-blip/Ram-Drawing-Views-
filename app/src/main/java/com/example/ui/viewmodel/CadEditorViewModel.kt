@@ -3,6 +3,9 @@ package com.example.ui.viewmodel
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.dwgpro.engine.DwgEngineDiagnostics
+import com.dwgpro.engine.DwgEngineManager
+import com.dwgpro.engine.DwgErrorHandler
 import com.example.cad.command.*
 import com.example.cad.engine.*
 import com.example.cad.io.DwgLoadProgress
@@ -95,7 +98,8 @@ data class EditorUiState(
     val showDwgUnderlay: Boolean = true,
     val showDwgBanner: Boolean = true,
     val dwgConverterUrl: String = "",
-    val showConverterDialog: Boolean = false
+    val showConverterDialog: Boolean = false,
+    val dwgEngineDiagnostics: DwgEngineDiagnostics = DwgEngineManager.currentDiagnostics()
 )
 
 class CadEditorViewModel(
@@ -195,6 +199,7 @@ class CadEditorViewModel(
                     canRedo = false,
                     isDirty = false,
                     solids3D = solids,
+                    dwgEngineDiagnostics = DwgEngineManager.currentDiagnostics(),
                     commandHistory = listOf(
                         "Opened '${loaded.name}' (${loaded.fileFormat}) — ${loaded.entities.size} entities, ${loaded.layers.size} layers"
                     )
@@ -309,11 +314,15 @@ class CadEditorViewModel(
                 }
                 zoomExtents(viewW, viewH)
             }.onFailure { err ->
+                val engineNote = DwgEngineManager.currentDiagnostics().lastError
+                    ?.let { " • ${DwgErrorHandler.userFriendlyMessage(it)}" }
+                    .orEmpty()
                 _state.update {
                     it.copy(
                         isConvertingDwg = false,
                         loadProgress = null,
-                        toastMessage = "Auto-DXF failed: ${err.message}"
+                        dwgEngineDiagnostics = DwgEngineManager.currentDiagnostics(),
+                        toastMessage = "Auto-DXF failed: ${err.message}$engineNote"
                     )
                 }
             }

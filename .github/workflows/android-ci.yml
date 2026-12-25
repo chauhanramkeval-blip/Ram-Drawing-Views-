@@ -89,9 +89,9 @@ jobs:
         id: unit_tests
         run: |
           set -o pipefail
-          if ! ./gradlew :app:testDebugUnitTest --no-daemon --warning-mode=summary 2>&1 | tee "$RUNNER_TEMP/unit-test-build.log"; then
+          if ! ./gradlew :dwg-engine:testDebugUnitTest :app:testDebugUnitTest --no-daemon --warning-mode=summary 2>&1 | tee "$RUNNER_TEMP/unit-test-build.log"; then
             echo "::warning::First unit test run failed; retrying once with refreshed dependencies..."
-            ./gradlew :app:testDebugUnitTest --no-daemon --refresh-dependencies --warning-mode=summary 2>&1 | tee "$RUNNER_TEMP/unit-test-build.log"
+            ./gradlew :dwg-engine:testDebugUnitTest :app:testDebugUnitTest --no-daemon --refresh-dependencies --warning-mode=summary 2>&1 | tee "$RUNNER_TEMP/unit-test-build.log"
           fi
 
       - name: Step 2 - Build Debug APK
@@ -167,6 +167,8 @@ jobs:
           path: |
             app/build/reports/tests/testDebugUnitTest/
             app/build/test-results/testDebugUnitTest/
+            dwg-engine/build/reports/tests/testDebugUnitTest/
+            dwg-engine/build/test-results/testDebugUnitTest/
             ${{ runner.temp }}/*.log
           if-no-files-found: ignore
           retention-days: 14
