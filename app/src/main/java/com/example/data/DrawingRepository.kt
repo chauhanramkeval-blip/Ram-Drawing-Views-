@@ -104,6 +104,14 @@ class DrawingRepository(
         )
     }
 
+    suspend fun loadDwgPreview(id: String): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        val record = dao.getById(id) ?: return@withContext null
+        val file = File(record.filePath)
+        if (!file.exists() || !file.extension.equals("dwg", true)) return@withContext null
+        val (header, bytes) = DwgEngine.inspectStream(file.inputStream())
+        DwgEngine.extractEmbeddedPreview(bytes, header)
+    }
+
     suspend fun importFromUri(uri: Uri): Result<CadDocument> = withContext(Dispatchers.IO) {
         runCatching {
             val displayName = queryDisplayName(uri) ?: "Imported_${System.currentTimeMillis() % 10000}.dxf"

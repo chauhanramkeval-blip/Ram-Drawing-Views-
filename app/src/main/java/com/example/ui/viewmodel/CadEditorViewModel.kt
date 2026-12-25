@@ -85,7 +85,8 @@ data class EditorUiState(
     val recentCommandIds: List<String> = emptyList(),
     val lastCommandId: String? = null,
     val specialMode: SpecialCommandMode = SpecialCommandMode.NONE,
-    val openLayersRequestId: Int = 0
+    val openLayersRequestId: Int = 0,
+    val dwgPreviewBitmap: android.graphics.Bitmap? = null
 )
 
 class CadEditorViewModel(
@@ -148,15 +149,19 @@ class CadEditorViewModel(
 
     fun openDocument(id: String, viewportWidthPx: Float = 1080f, viewportHeightPx: Float = 1600f) {
         viewModelScope.launch {
-            _state.update { it.copy(isLoading = true) }
+            _state.update { it.copy(isLoading = true, dwgPreviewBitmap = null) }
             val loaded = drawingRepo.loadDocument(id)
                 ?: drawingRepo.createNewDrawing("Drawing_1", CadUnit.MM)
+            val previewBmp = if (loaded.isReadOnlyDwgStub) {
+                drawingRepo.loadDwgPreview(loaded.id)
+            } else null
             undoStack.clear()
             redoStack.clear()
             val solids = Cad3DEngine.convertEntitiesToSolids(loaded)
             _state.update {
                 it.copy(
                     document = loaded,
+                    dwgPreviewBitmap = previewBmp,
                     isLoading = false,
                     selectedIds = emptySet(),
                     pendingPoints = emptyList(),
@@ -171,6 +176,49 @@ class CadEditorViewModel(
                 )
             }
             zoomExtents(viewportWidthPx, viewportHeightPx)
+        }
+    }
+
+    fun importAndOpenDxf(uri: Uri, viewportWidthPx: Float = 1080f, viewportHeightPx: Float = 1600f) {
+        viewModelScope.launch {
+            _state.update { it.copy(isLoading = true) }
+            val res = drawingRepo.importFromUri(uri)
+            res.onSuccess { doc ->
+                val previewBmp = if (doc.isReadOnlyDwgStub) {
+                    drawingRepo.loadDwgPreview(doc.id)
+                } else null
+                undoStack.clear()
+                redoStack.clear()
+                val solids = Cad3DEngine.convertEntitiesToSolids(doc)
+                _state.update {
+                    it.copy(
+                        document = doc,
+                        dwgPreviewBitmap = previewBmp,
+                        isLoading = false,
+                        selectedIds = emptySet(),
+                        pendingPoints = emptyList(),
+                        pendingFirstEntityId = null,
+                        canUndo = false,
+                        canRedo = false,
+                        isDirty = false,
+                        solids3D = solids,
+                        toastMessage = if (doc.isReadOnlyDwgStub) {
+                            "Selected file is a binary DWG. Please pick a .dxf file."
+                        } else {
+                            "Opened ${doc.name}.dxf (${doc.entities.size} entities)"
+                        },
+                        commandHistory = listOf("Imported '${doc.name}' (${doc.fileFormat})")
+                    )
+                }
+                zoomExtents(viewportWidthPx, viewportHeightPx)
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        toastMessage = "Could not open DXF: ${err.message}"
+                    )
+                }
+            }
         }
     }
 

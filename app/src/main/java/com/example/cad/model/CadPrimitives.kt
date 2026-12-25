@@ -227,7 +227,8 @@ data class DwgHeaderInfo(
     val previewOffsetBytes: Int = -1,
     val maintenanceVersion: Int = 0,
     val codePage: Int = 0,
-    val notes: String = ""
+    val notes: String = "",
+    val previewFormat: String? = null
 )
 
 enum class LayoutMode(val label: String) {

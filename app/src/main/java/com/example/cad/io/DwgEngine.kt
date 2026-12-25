@@ -30,20 +30,46 @@ class UnlinkedOdaSdkAdapter : DwgSdkAdapter {
         Result.failure(IllegalStateException("Native DWG binary writing requires linking a licensed ODA Drawings SDK. Use Save As DXF for lossless vector export."))
 }
 
+enum class DwgPreviewFormat(val label: String) {
+    PNG("PNG"),
+    BMP("BMP"),
+    WMF("WMF")
+}
+
+data class DwgPreviewData(
+    val bytes: ByteArray,
+    val format: DwgPreviewFormat,
+    val isSynthesizedBmpHeader: Boolean = false
+)
+
 object DwgEngine {
 
     val adapter: DwgSdkAdapter = UnlinkedOdaSdkAdapter()
 
+    // Official AutoCAD DWG Preview Image Data Start Sentinel (16 bytes)
+    internal val PREVIEW_START_SENTINEL = byteArrayOf(
+        0x1F.toByte(), 0x25.toByte(), 0x6D.toByte(), 0x07.toByte(),
+        0xD4.toByte(), 0x36.toByte(), 0x28.toByte(), 0x28.toByte(),
+        0x9D.toByte(), 0x57.toByte(), 0xCA.toByte(), 0x3F.toByte(),
+        0x9D.toByte(), 0x44.toByte(), 0x10.toByte(), 0x2B.toByte()
+    )
+
+    private val PNG_MAGIC = byteArrayOf(
+        0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(),
+        0x0D.toByte(), 0x0A.toByte(), 0x1A.toByte(), 0x0A.toByte()
+    )
+
+    // Short, crisp version labels that never overflow inspector headers or cards
     private val versionMap = mapOf(
         "AC1009" to "AutoCAD R12",
         "AC1012" to "AutoCAD R13",
         "AC1014" to "AutoCAD R14",
-        "AC1015" to "AutoCAD 2000 / 2000i / 2002",
-        "AC1018" to "AutoCAD 2004 / 2005 / 2006",
-        "AC1021" to "AutoCAD 2007 / 2008 / 2009",
-        "AC1024" to "AutoCAD 2010 / 2011 / 2012",
-        "AC1027" to "AutoCAD 2013 / 2014 / 2015 / 2016 / 2017",
-        "AC1032" to "AutoCAD 2018 / 2019 / 2020 / 2021 / 2024+"
+        "AC1015" to "AutoCAD 2000–2002",
+        "AC1018" to "AutoCAD 2004–2006",
+        "AC1021" to "AutoCAD 2007–2009",
+        "AC1024" to "AutoCAD 2010–2012",
+        "AC1027" to "AutoCAD 2013–2017",
+        "AC1032" to "AutoCAD 2018–2024+"
     )
 
     fun inspectBytes(bytes: ByteArray): DwgHeaderInfo {
@@ -68,10 +94,16 @@ object DwgEngine {
         val codePage = if (bytes.size >= 21) {
             ByteBuffer.wrap(bytes, 19, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
         } else 0
-        val hasPreview = previewOffset in 32 until bytes.size
+        val hasPreviewSeeker = previewOffset in 32 until bytes.size
+
+        // Probe preview format without allocating a Bitmap
+        val detectedPreview = if (isKnownDwg) {
+            detectPreviewFormat(bytes, if (hasPreviewSeeker) previewOffset else -1)
+        } else null
+        val hasPreview = hasPreviewSeeker || detectedPreview != null
 
         val notes = if (isKnownDwg) {
-            "Authentic DWG header detected ($sig • $versionName). Full binary entity editing requires linking ODA Drawings SDK (C++/JNI). You can inspect metadata here or open DXF exports for full editing."
+            "Authentic DWG header detected ($sig • $versionName). Full binary entity editing requires linking ODA Drawings SDK (C++/JNI). Convert to DXF using ODA File Converter or AutoCAD for full native editing."
         } else {
             "File does not begin with a standard AutoCAD AC10xx binary signature."
         }
@@ -82,10 +114,11 @@ object DwgEngine {
             isSupportedBinary = isKnownDwg,
             fileSizeBytes = bytes.size.toLong(),
             hasEmbeddedPreview = hasPreview,
-            previewOffsetBytes = if (hasPreview) previewOffset else -1,
+            previewOffsetBytes = if (hasPreviewSeeker) previewOffset else -1,
             maintenanceVersion = maintVer,
             codePage = codePage,
-            notes = notes
+            notes = notes,
+            previewFormat = detectedPreview?.label
         )
     }
 
@@ -94,71 +127,310 @@ object DwgEngine {
         return inspectBytes(bytes) to bytes
     }
 
+    private fun detectPreviewFormat(bytes: ByteArray, previewOffset: Int): DwgPreviewFormat? {
+        return extractEmbeddedPreviewBytes(
+            bytes = bytes,
+            previewOffsetBytes = previewOffset,
+            allowFallbackScan = true
+        )?.format
+    }
+
     /**
-     * Scans the DWG image sentinel table for an embedded PNG or BMP preview thumbnail if present.
+     * Pure-JVM parser for AutoCAD DWG embedded thumbnail previews.
+     * Supports:
+     *  - Official 16-byte DWG preview sentinel table (PNG code 6, raw DIB/BMP code 2, WMF code 3).
+     *  - Raw DIB-to-BMP conversion by synthesizing the 14-byte BITMAPFILEHEADER so Android BitmapFactory decodes it.
+     *  - Fallback magic-byte scan for PNG (89 50 4E 47...) and complete BMP ("BM") near the image seeker offset.
      */
-    fun extractEmbeddedPreview(bytes: ByteArray, header: DwgHeaderInfo): Bitmap? {
-        if (!header.hasEmbeddedPreview || header.previewOffsetBytes < 0) return null
-        return try {
-            val start = header.previewOffsetBytes
-            // Search for PNG magic (89 50 4E 47) within 4KB of sentinel
-            val searchLimit = minOf(bytes.size - 8, start + 4096)
-            for (i in start until searchLimit) {
-                if ((bytes[i].toInt() and 0xFF) == 0x89 &&
-                    bytes[i + 1] == 'P'.code.toByte() &&
-                    bytes[i + 2] == 'N'.code.toByte() &&
-                    bytes[i + 3] == 'G'.code.toByte()
-                ) {
-                    return BitmapFactory.decodeByteArray(bytes, i, bytes.size - i)
+    fun extractEmbeddedPreviewBytes(
+        bytes: ByteArray,
+        previewOffsetBytes: Int,
+        allowFallbackScan: Boolean = true
+    ): DwgPreviewData? {
+        // 1. Parse official AutoCAD preview sentinel right at previewOffsetBytes
+        if (previewOffsetBytes in 0 until bytes.size - 21 && matchesSentinel(bytes, previewOffsetBytes)) {
+            parseSentinelTable(bytes, previewOffsetBytes)?.let { return it }
+        }
+
+        if (!allowFallbackScan) return null
+
+        // 2. Some DWG writers shift the seeker slightly or point to a wrapper — scan near previewOffsetBytes and start of file
+        val nearStart = if (previewOffsetBytes > 4096) previewOffsetBytes - 4096 else 0
+        val nearEnd = if (previewOffsetBytes >= 0) minOf(bytes.size - 21, previewOffsetBytes + 8192) else -1
+        if (nearEnd > nearStart) {
+            findSentinel(bytes, nearStart, nearEnd)?.let { pos ->
+                parseSentinelTable(bytes, pos)?.let { return it }
+            }
+        }
+
+        // 3. Direct PNG magic scan near previewOffsetBytes (or first 512 KB if offset missing)
+        val scanStart = if (previewOffsetBytes in 0 until bytes.size) maxOf(0, previewOffsetBytes - 256) else 0
+        val scanEnd = if (previewOffsetBytes in 0 until bytes.size) {
+            minOf(bytes.size - PNG_MAGIC.size, previewOffsetBytes + 65536)
+        } else {
+            minOf(bytes.size - PNG_MAGIC.size, 524288)
+        }
+
+        for (i in scanStart..scanEnd) {
+            if (matchesBytes(bytes, i, PNG_MAGIC)) {
+                val pngSlice = extractPngSlice(bytes, i)
+                if (pngSlice != null) {
+                    return DwgPreviewData(pngSlice, DwgPreviewFormat.PNG)
                 }
             }
-            null
+        }
+
+        // 4. Direct complete BMP ("BM") magic scan with header validation
+        val bmpScanEnd = if (previewOffsetBytes in 0 until bytes.size) {
+            minOf(bytes.size - 54, previewOffsetBytes + 65536)
+        } else {
+            minOf(bytes.size - 54, 524288)
+        }
+        for (i in scanStart..bmpScanEnd) {
+            if (bytes[i] == 'B'.code.toByte() && bytes[i + 1] == 'M'.code.toByte()) {
+                val bmpSlice = extractValidatedBmpSlice(bytes, i)
+                if (bmpSlice != null) {
+                    return DwgPreviewData(bmpSlice, DwgPreviewFormat.BMP)
+                }
+            }
+        }
+
+        return null
+    }
+
+    private fun parseSentinelTable(bytes: ByteArray, sentinelOffset: Int): DwgPreviewData? {
+        val headerPos = sentinelOffset + PREVIEW_START_SENTINEL.size
+        if (headerPos + 5 > bytes.size) return null
+
+        val overallSize = readInt32LE(bytes, headerPos)
+        if (overallSize <= 0) return null
+
+        val numImages = bytes[headerPos + 4].toInt() and 0xFF
+        if (numImages == 0 || numImages > 16) return null
+
+        var wmfFallback: DwgPreviewData? = null
+        var bmpCandidate: DwgPreviewData? = null
+
+        var recPos = headerPos + 5
+        for (idx in 0 until numImages) {
+            if (recPos + 9 > bytes.size) break
+            val code = bytes[recPos].toInt() and 0xFF
+            val dataStart = readInt32LE(bytes, recPos + 1)
+            val dataSize = readInt32LE(bytes, recPos + 5)
+            recPos += 9
+
+            if (dataStart < 0 || dataSize <= 0 || dataStart.toLong() + dataSize.toLong() > bytes.size.toLong()) {
+                continue
+            }
+
+            when (code) {
+                6 -> {
+                    // PNG preview — prefer PNG when both PNG and BMP exist (crisper & smaller)
+                    val slice = bytes.copyOfRange(dataStart, dataStart + dataSize)
+                    if (slice.size >= 8 && matchesBytes(slice, 0, PNG_MAGIC)) {
+                        return DwgPreviewData(slice, DwgPreviewFormat.PNG)
+                    }
+                }
+                2 -> {
+                    // BMP preview — AutoCAD typically writes a raw DIB (BITMAPINFOHEADER without 14-byte BITMAPFILEHEADER)
+                    val raw = bytes.copyOfRange(dataStart, dataStart + dataSize)
+                    if (raw.size >= 40) {
+                        if (raw[0] == 'B'.code.toByte() && raw[1] == 'M'.code.toByte()) {
+                            bmpCandidate = DwgPreviewData(raw, DwgPreviewFormat.BMP, isSynthesizedBmpHeader = false)
+                        } else {
+                            val wrapped = wrapDibAsBmp(raw)
+                            if (wrapped != null) {
+                                bmpCandidate = DwgPreviewData(wrapped, DwgPreviewFormat.BMP, isSynthesizedBmpHeader = true)
+                            }
+                        }
+                    }
+                }
+                3 -> {
+                    // WMF preview — recorded so UI can honestly note WMF isn't natively decoded
+                    wmfFallback = DwgPreviewData(bytes.copyOfRange(dataStart, dataStart + dataSize), DwgPreviewFormat.WMF)
+                }
+            }
+        }
+
+        return bmpCandidate ?: wmfFallback
+    }
+
+    /**
+     * Converts a raw Windows DIB (starting with BITMAPINFOHEADER) into a complete BMP file
+     * by prepending a valid 14-byte BITMAPFILEHEADER.
+     */
+    internal fun wrapDibAsBmp(dib: ByteArray): ByteArray? {
+        if (dib.size < 40) return null
+        val biSize = readInt32LE(dib, 0)
+        // Standard BITMAPINFOHEADER = 40, BITMAPV4HEADER = 108, BITMAPV5HEADER = 124
+        if (biSize !in listOf(40, 52, 56, 108, 124) || biSize > dib.size) return null
+
+        val width = readInt32LE(dib, 4)
+        val height = readInt32LE(dib, 8)
+        val bitCount = readUInt16LE(dib, 14)
+        val compression = readInt32LE(dib, 16)
+        val clrUsed = readInt32LE(dib, 32)
+
+        if (width <= 0 || width > 8192 || height == 0 || kotlin.math.abs(height) > 8192) return null
+        if (bitCount !in listOf(1, 4, 8, 16, 24, 32)) return null
+
+        val paletteBytes = when {
+            clrUsed > 0 && clrUsed <= 256 -> clrUsed * 4
+            bitCount <= 8 -> (1 shl bitCount) * 4
+            compression == 3 && biSize == 40 -> 12 // BI_BITFIELDS 3 DWORD masks
+            else -> 0
+        }
+
+        val pixelOffset = 14 + biSize + paletteBytes
+        val totalFileSize = 14 + dib.size
+        if (pixelOffset >= totalFileSize) return null
+
+        val bmp = ByteArray(totalFileSize)
+        bmp[0] = 'B'.code.toByte()
+        bmp[1] = 'M'.code.toByte()
+        writeInt32LE(bmp, 2, totalFileSize)
+        // reserved bytes 6..9 remain 0
+        writeInt32LE(bmp, 10, pixelOffset)
+        System.arraycopy(dib, 0, bmp, 14, dib.size)
+        return bmp
+    }
+
+    /**
+     * Decodes an embedded DWG thumbnail (PNG or BMP/DIB) into an Android Bitmap.
+     */
+    fun extractEmbeddedPreview(bytes: ByteArray, header: DwgHeaderInfo): Bitmap? {
+        return try {
+            val preview = extractEmbeddedPreviewBytes(
+                bytes = bytes,
+                previewOffsetBytes = header.previewOffsetBytes,
+                allowFallbackScan = true
+            ) ?: return null
+
+            if (preview.format == DwgPreviewFormat.WMF) return null
+
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(preview.bytes, 0, preview.bytes.size, boundsOpts)
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+
+            // Cap decode resolution to stay memory-safe on large thumbnails
+            var sampleSize = 1
+            while (boundsOpts.outWidth / sampleSize > 1280 || boundsOpts.outHeight / sampleSize > 1280) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            BitmapFactory.decodeByteArray(preview.bytes, 0, preview.bytes.size, decodeOpts)
         } catch (_: Exception) {
             null
         }
     }
 
+    private fun extractPngSlice(bytes: ByteArray, start: Int): ByteArray? {
+        // Locate IEND chunk (00 00 00 00 'I' 'E' 'N' 'D' + 4-byte CRC)
+        val iend = byteArrayOf('I'.code.toByte(), 'E'.code.toByte(), 'N'.code.toByte(), 'D'.code.toByte())
+        val limit = minOf(bytes.size - 8, start + 4 * 1024 * 1024)
+        var pos = start + 8
+        while (pos < limit) {
+            if (matchesBytes(bytes, pos, iend)) {
+                val end = minOf(bytes.size, pos + 8) // IEND + 4-byte CRC
+                return bytes.copyOfRange(start, end)
+            }
+            pos++
+        }
+        // Fallback: return remaining slice up to 2MB if IEND not found strictly
+        val fallbackEnd = minOf(bytes.size, start + 2 * 1024 * 1024)
+        return bytes.copyOfRange(start, fallbackEnd)
+    }
+
+    private fun extractValidatedBmpSlice(bytes: ByteArray, start: Int): ByteArray? {
+        if (start + 54 > bytes.size) return null
+        val declaredSize = readInt32LE(bytes, start + 2)
+        val pixelOffset = readInt32LE(bytes, start + 10)
+        val biSize = readInt32LE(bytes, start + 14)
+        val width = readInt32LE(bytes, start + 18)
+        val height = readInt32LE(bytes, start + 22)
+        val bitCount = readUInt16LE(bytes, start + 28)
+
+        if (declaredSize !in 54..(8 * 1024 * 1024)) return null
+        if (start.toLong() + declaredSize.toLong() > bytes.size.toLong()) return null
+        if (pixelOffset !in 54 until declaredSize) return null
+        if (biSize !in listOf(40, 52, 56, 108, 124)) return null
+        if (width <= 0 || width > 4096 || height == 0 || kotlin.math.abs(height) > 4096) return null
+        if (bitCount !in listOf(1, 4, 8, 16, 24, 32)) return null
+
+        return bytes.copyOfRange(start, start + declaredSize)
+    }
+
+    private fun matchesSentinel(bytes: ByteArray, offset: Int): Boolean =
+        matchesBytes(bytes, offset, PREVIEW_START_SENTINEL)
+
+    private fun findSentinel(bytes: ByteArray, from: Int, toInclusive: Int): Int? {
+        val safeEnd = minOf(toInclusive, bytes.size - PREVIEW_START_SENTINEL.size)
+        for (i in maxOf(0, from)..safeEnd) {
+            if (matchesSentinel(bytes, i)) return i
+        }
+        return null
+    }
+
+    private fun matchesBytes(haystack: ByteArray, offset: Int, needle: ByteArray): Boolean {
+        if (offset < 0 || offset + needle.size > haystack.size) return false
+        for (j in needle.indices) {
+            if (haystack[offset + j] != needle[j]) return false
+        }
+        return true
+    }
+
+    private fun readInt32LE(bytes: ByteArray, offset: Int): Int =
+        ByteBuffer.wrap(bytes, offset, 4).order(ByteOrder.LITTLE_ENDIAN).int
+
+    private fun readUInt16LE(bytes: ByteArray, offset: Int): Int =
+        ByteBuffer.wrap(bytes, offset, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+
+    private fun writeInt32LE(bytes: ByteArray, offset: Int, value: Int) {
+        ByteBuffer.wrap(bytes, offset, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(value)
+    }
+
     fun createInspectionDocument(id: String, fileName: String, header: DwgHeaderInfo): CadDocument {
+        // Widened card geometry & shortened version text so fallback PNG/PDF exports never clip
         val entities = listOf(
             PolylineEntity(
                 layerName = "0",
                 colorAci = 4,
-                vertices = listOf(Vec2(-180.0, -90.0), Vec2(180.0, -90.0), Vec2(180.0, 90.0), Vec2(-180.0, 90.0)),
+                vertices = listOf(Vec2(-210.0, -96.0), Vec2(210.0, -96.0), Vec2(210.0, 96.0), Vec2(-210.0, 96.0)),
                 isClosed = true
             ),
             TextEntity(
                 layerName = "ANNOTATIONS",
                 colorAci = 4,
-                position = Vec2(-160.0, 50.0),
+                position = Vec2(-186.0, 56.0),
                 text = "DWG BINARY INSPECTOR",
-                height = 16.0
+                height = 15.0
             ),
             TextEntity(
                 layerName = "0",
                 colorAci = 7,
-                position = Vec2(-160.0, 15.0),
-                text = "Format: ${header.signature}  |  ${header.autoCadVersion}",
+                position = Vec2(-186.0, 20.0),
+                text = "Format: ${header.signature} | ${header.autoCadVersion}",
                 height = 10.0
             ),
             TextEntity(
                 layerName = "0",
                 colorAci = 7,
-                position = Vec2(-160.0, -10.0),
-                text = "Size: ${header.fileSizeBytes / 1024} KB  |  Preview: ${if (header.hasEmbeddedPreview) "Present" else "None"}",
+                position = Vec2(-186.0, -8.0),
+                text = "Size: ${header.fileSizeBytes / 1024} KB | Preview: ${previewStatusLabel(header)}",
                 height = 10.0
             ),
             TextEntity(
                 layerName = "ANNOTATIONS",
                 colorAci = 30,
-                position = Vec2(-160.0, -45.0),
-                text = "Link ODA Drawings SDK for native DWG entity R/W,",
+                position = Vec2(-186.0, -44.0),
+                text = "Native DWG editing requires ODA SDK (JNI).",
                 height = 8.5
             ),
             TextEntity(
                 layerName = "ANNOTATIONS",
                 colorAci = 30,
-                position = Vec2(-160.0, -65.0),
-                text = "or save/convert to DXF for full native editing.",
+                position = Vec2(-186.0, -66.0),
+                text = "Convert to DXF for full native editing.",
                 height = 8.5
             )
         )
@@ -170,5 +442,11 @@ object DwgEngine {
             fileFormat = "DWG",
             isReadOnlyDwgStub = true
         )
+    }
+
+    fun previewStatusLabel(header: DwgHeaderInfo): String = when {
+        header.previewFormat != null -> "Present (${header.previewFormat})"
+        header.hasEmbeddedPreview -> "Present"
+        else -> "None"
     }
 }

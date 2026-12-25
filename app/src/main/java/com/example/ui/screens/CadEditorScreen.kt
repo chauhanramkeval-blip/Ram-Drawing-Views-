@@ -89,6 +89,14 @@ fun CadEditorScreen(
         if (uri != null) viewModel.saveDrawing(safUri = uri)
     }
 
+    val openDxfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importAndOpenDxf(uri, canvasSize.width.toFloat(), canvasSize.height.toFloat())
+        }
+    }
+
     Scaffold(
         containerColor = CadVoidBlack,
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -259,39 +267,63 @@ fun CadEditorScreen(
                 onInsertBlock = { viewModel.insertBlock(it) }
             )
 
-            // 4. Main Interactive CAD Drafting Canvas
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .background(CadVoidBlack)
-            ) {
-                if (state.isLoading) {
-                    CircularProgressIndicator(color = CadCyan, modifier = Modifier.align(Alignment.Center))
-                } else {
-                    CadViewportCanvas(
-                        state = state,
-                        onCanvasSize = { canvasSize = it },
-                        onTapWorld = { p, r -> viewModel.onCanvasTap(p, r, canvasSize.width.toFloat(), canvasSize.height.toFloat()) },
-                        onCursorMove = { p, r -> viewModel.updateCursor(p, r) },
-                        onPanScreen = { dx, dy -> viewModel.panByScreenDelta(dx, dy) },
-                        onZoomScreen = { z, fx, fy, w, h -> viewModel.zoomAround(z, fx, fy, w, h) },
-                        onLongPress = { _, _ -> showContextMenu = true }
-                    )
-                }
+            // 4. Main Interactive CAD Drafting Canvas (or DWG Binary Inspector for binary .dwg files)
+            if (!state.isLoading && state.document.isReadOnlyDwgStub) {
+                DwgBinaryInspectorView(
+                    fileName = "${state.document.name}.dwg",
+                    header = state.document.dwgHeaderInfo,
+                    previewBitmap = state.dwgPreviewBitmap,
+                    onOpenDxfInstead = {
+                        // Broad DXF-compatible MIME filters because many Android file managers lack application/dxf
+                        openDxfLauncher.launch(
+                            arrayOf(
+                                "application/dxf",
+                                "application/x-dxf",
+                                "image/vnd.dxf",
+                                "text/plain",
+                                "application/octet-stream"
+                            )
+                        )
+                    },
+                    onBack = onBack,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(CadVoidBlack)
+                ) {
+                    if (state.isLoading) {
+                        CircularProgressIndicator(color = CadCyan, modifier = Modifier.align(Alignment.Center))
+                    } else {
+                        CadViewportCanvas(
+                            state = state,
+                            onCanvasSize = { canvasSize = it },
+                            onTapWorld = { p, r -> viewModel.onCanvasTap(p, r, canvasSize.width.toFloat(), canvasSize.height.toFloat()) },
+                            onCursorMove = { p, r -> viewModel.updateCursor(p, r) },
+                            onPanScreen = { dx, dy -> viewModel.panByScreenDelta(dx, dy) },
+                            onZoomScreen = { z, fx, fy, w, h -> viewModel.zoomAround(z, fx, fy, w, h) },
+                            onLongPress = { _, _ -> showContextMenu = true }
+                        )
+                    }
 
-                // Turquoise Step-by-Step Instruction Banner for LINE / Special Modes, or Standard Tool Prompt
-                val isLineMode = state.activeTool == CadTool.LINE
-                val instructionText = when {
-                    isLineMode -> state.commandState.instructionText.ifEmpty { "Specify first point" }
-                    state.specialMode != SpecialCommandMode.NONE -> state.commandState.instructionText
-                    else -> state.activeTool.promptHint
-                }
-                val bannerTitle = when {
-                    isLineMode -> "LINE" + (if (state.lineSegmentCount > 0) " • ${state.lineSegmentCount} seg" else "")
-                    state.specialMode != SpecialCommandMode.NONE -> state.activeCommandName ?: "COMMAND"
-                    else -> state.activeTool.command + (if (state.selectedIds.isNotEmpty()) " • ${state.selectedIds.size} sel" else "")
-                }
+                    // Turquoise Step-by-Step Instruction Banner for LINE / Special Modes, or Standard Tool Prompt
+                    val isLineMode = state.activeTool == CadTool.LINE
+                    val instructionText = when {
+                        isLineMode -> state.commandState.instructionText.ifEmpty { "Specify first point" }
+                        state.specialMode != SpecialCommandMode.NONE -> state.commandState.instructionText
+                        else -> state.activeTool.promptHint
+                    }
+                    val bannerTitle = when {
+                        isLineMode -> "LINE" + (if (state.lineSegmentCount > 0) " • ${state.lineSegmentCount} seg" else "")
+                        state.specialMode != SpecialCommandMode.NONE -> state.activeCommandName ?: "COMMAND"
+                        else -> state.activeTool.command + (if (state.selectedIds.isNotEmpty()) " • ${state.selectedIds.size} sel" else "")
+                    }
 
                 Surface(
                     color = if (isLineMode || state.specialMode != SpecialCommandMode.NONE) {
@@ -553,6 +585,7 @@ fun CadEditorScreen(
                     StatusTogglePill("POLAR", state.snapConfig.polarEnabled, CadTurquoise) { viewModel.togglePolar() }
                     StatusTogglePill(state.document.unit.symbol.uppercase(), true, CadViolet) { showMeasure = true }
                 }
+            }
             }
         }
     }
