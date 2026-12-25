@@ -6,6 +6,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -35,6 +36,7 @@ fun Cad3DViewportCanvas(
     Canvas(
         modifier = modifier
             .fillMaxSize()
+            .clipToBounds()
             .background(CadVoidBlack)
             .semantics { contentDescription = "Interactive 3D CAD viewport" }
             .pointerInput(Unit) {

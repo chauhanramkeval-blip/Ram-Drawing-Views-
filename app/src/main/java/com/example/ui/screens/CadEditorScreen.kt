@@ -24,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -296,6 +297,7 @@ fun CadEditorScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .clipToBounds()
                         .background(CadVoidBlack)
                 ) {
                     if (state.isLoading) {
@@ -325,76 +327,87 @@ fun CadEditorScreen(
                         else -> state.activeTool.command + (if (state.selectedIds.isNotEmpty()) " • ${state.selectedIds.size} sel" else "")
                     }
 
-                Surface(
-                    color = if (isLineMode || state.specialMode != SpecialCommandMode.NONE) {
-                        CadTurquoiseContainer.copy(alpha = 0.94f)
-                    } else {
-                        CadCharcoal.copy(alpha = 0.88f)
-                    },
-                    shape = RoundedCornerShape(10.dp),
+                // Top overlay Row: instruction banner (left) + live measurement (right) so they never overlap
+                Row(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp)
-                        .border(
-                            1.dp,
-                            if (isLineMode || state.specialMode != SpecialCommandMode.NONE) CadTurquoise else CadBorder,
-                            RoundedCornerShape(10.dp)
-                        )
-                        .testTag("editor_instruction_banner")
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (isLineMode || state.activeOsnap != null) CadTurquoise else CadCyan)
-                        )
-                        Column {
-                            Text(
-                                text = bannerTitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isLineMode || state.specialMode != SpecialCommandMode.NONE) CadTurquoise else CadCyan
-                            )
-                            Text(
-                                text = instructionText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isLineMode) Color.White else CadTextSecondary,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-
-                // Live Measurement Banner
-                state.lastMeasurement?.let { m ->
                     Surface(
-                        color = CadAmberContainer.copy(alpha = 0.94f),
+                        color = if (isLineMode || state.specialMode != SpecialCommandMode.NONE) {
+                            CadTurquoiseContainer.copy(alpha = 0.94f)
+                        } else {
+                            CadCharcoal.copy(alpha = 0.88f)
+                        },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(10.dp)
-                            .border(1.dp, CadAmber.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
-                            .clickable { showMeasure = true }
+                            .weight(1f, fill = false)
+                            .border(
+                                1.dp,
+                                if (isLineMode || state.specialMode != SpecialCommandMode.NONE) CadTurquoise else CadBorder,
+                                RoundedCornerShape(10.dp)
+                            )
+                            .testTag("editor_instruction_banner")
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                            Text(m.title, style = MaterialTheme.typography.labelSmall, color = CadAmber)
-                            Text(m.primaryValue, style = CadMonoStyle, color = CadTextPrimary)
-                            Text(m.details, style = MaterialTheme.typography.labelSmall, color = CadTextSecondary)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isLineMode || state.activeOsnap != null) CadTurquoise else CadCyan)
+                            )
+                            Column {
+                                Text(
+                                    text = bannerTitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isLineMode || state.specialMode != SpecialCommandMode.NONE) CadTurquoise else CadCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = instructionText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isLineMode) Color.White else CadTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    state.lastMeasurement?.let { m ->
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            color = CadAmberContainer.copy(alpha = 0.94f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .widthIn(max = 175.dp)
+                                .border(1.dp, CadAmber.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                                .clickable { showMeasure = true }
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                Text(m.title, style = MaterialTheme.typography.labelSmall, color = CadAmber, maxLines = 1)
+                                Text(m.primaryValue, style = CadMonoStyle, color = CadTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(m.details, style = MaterialTheme.typography.labelSmall, color = CadTextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
 
-                // Floating CAD Utility Pill (Right side)
+                // Floating CAD Utility Pill (Right side) — shifts upward during LINE mode so it never overlaps keypad
                 Column(
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 8.dp)
+                        .align(if (isLineMode) Alignment.TopEnd else Alignment.CenterEnd)
+                        .padding(top = if (isLineMode) 68.dp else 0.dp, end = 8.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(CadCharcoal.copy(alpha = 0.88f))
+                        .background(CadCharcoal.copy(alpha = 0.90f))
                         .border(1.dp, CadBorder, RoundedCornerShape(14.dp))
                         .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -414,7 +427,7 @@ fun CadEditorScreen(
                     IconButton(onClick = { showLayers = true }) {
                         Icon(Icons.Outlined.Layers, "Layers", tint = CadTextSecondary, modifier = Modifier.size(20.dp))
                     }
-                    if (state.pendingPoints.isNotEmpty()) {
+                    if (!isLineMode && state.pendingPoints.isNotEmpty()) {
                         IconButton(onClick = { viewModel.finishActiveTool() }) {
                             Icon(Icons.Outlined.CheckCircle, "Finish", tint = CadTurquoise, modifier = Modifier.size(22.dp))
                         }
@@ -422,7 +435,7 @@ fun CadEditorScreen(
                             Icon(Icons.Outlined.Close, "Cancel", tint = CadCoral, modifier = Modifier.size(20.dp))
                         }
                     }
-                    if (state.selectedIds.isNotEmpty()) {
+                    if (!isLineMode && state.selectedIds.isNotEmpty()) {
                         IconButton(onClick = { viewModel.deleteSelected() }) {
                             Icon(Icons.Outlined.Delete, "Erase", tint = CadCoral, modifier = Modifier.size(20.dp))
                         }
@@ -482,9 +495,9 @@ fun CadEditorScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(56.dp)
                         .background(CadCanvasDark)
-                        .padding(horizontal = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
