@@ -40,14 +40,22 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept SDK licenses & install API 37 platform
+      - name: Configure pre-installed Android SDK & install API 37
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install "platform-tools" "platforms;android-36" "platforms;android-37" || \
-            sdkmanager --install "platform-tools" "platforms;android-36" || true
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found under $SDK_DIR/cmdline-tools"
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platform-tools" "platforms;android-36" "platforms;android-37" "build-tools;36.0.0" || \
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "build-tools;37.0.0" || true
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
 
       - name: Set up Gradle caching
         uses: gradle/actions/setup-gradle@v4
@@ -77,11 +85,8 @@ jobs:
         id: unit_tests
         run: |
           set -o pipefail
-          run_tests() {
-            ./gradlew :app:testDebugUnitTest --no-daemon --warning-mode=summary 2>&1 | tee "$RUNNER_TEMP/unit-test-build.log"
-          }
-          if ! run_tests; then
-            echo "::warning::First test run failed; retrying once with refreshed Gradle metadata..."
+          if ! ./gradlew :app:testDebugUnitTest --no-daemon --warning-mode=summary 2>&1 | tee "$RUNNER_TEMP/unit-test-build.log"; then
+            echo "::warning::First unit test run failed; retrying once with refreshed dependencies..."
             ./gradlew :app:testDebugUnitTest --no-daemon --refresh-dependencies --warning-mode=summary 2>&1 | tee "$RUNNER_TEMP/unit-test-build.log"
           fi
 
@@ -146,7 +151,7 @@ jobs:
           for f in "$RUNNER_TEMP/unit-test-build.log" "$RUNNER_TEMP/debug-build.log" "$RUNNER_TEMP/release-build.log"; do
             if [ -f "$f" ]; then
               echo "--- $f ---"
-              grep -E "(FAILURE:|Could not |ERROR:|Exception:|FAILED|Caused by:)" "$f" | head -n 40 || tail -n 40 "$f"
+              grep -E "(FAILURE:|Could not |ERROR:|Exception:|FAILED|Caused by:|> )" "$f" | head -n 60 || tail -n 60 "$f"
             fi
           done
 
