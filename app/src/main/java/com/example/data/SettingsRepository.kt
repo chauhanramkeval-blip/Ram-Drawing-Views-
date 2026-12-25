@@ -28,7 +28,8 @@ data class CadSettings(
     val defaultFilletRadius: Double = 12.0,
     val defaultOffsetDist: Double = 15.0,
     val favoriteCommandIds: Set<String> = emptySet(),
-    val recentCommandIds: List<String> = emptyList()
+    val recentCommandIds: List<String> = emptyList(),
+    val dwgConverterUrl: String = ""
 )
 
 class SettingsRepository(private val context: Context) {
@@ -52,6 +53,7 @@ class SettingsRepository(private val context: Context) {
         val OFFSET_DIST = doublePreferencesKey("offset_dist")
         val FAVORITE_COMMANDS = stringPreferencesKey("favorite_commands")
         val RECENT_COMMANDS = stringPreferencesKey("recent_commands")
+        val DWG_CONVERTER_URL = stringPreferencesKey("dwg_converter_url")
     }
 
     val settingsFlow: Flow<CadSettings> = context.cadDataStore.data.map { p ->
@@ -77,7 +79,8 @@ class SettingsRepository(private val context: Context) {
             favoriteCommandIds = p[Keys.FAVORITE_COMMANDS]
                 ?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: emptySet(),
             recentCommandIds = p[Keys.RECENT_COMMANDS]
-                ?.split(",")?.filter { it.isNotBlank() } ?: emptyList()
+                ?.split(",")?.filter { it.isNotBlank() } ?: emptyList(),
+            dwgConverterUrl = p[Keys.DWG_CONVERTER_URL] ?: ""
         )
     }
 
@@ -103,7 +106,8 @@ class SettingsRepository(private val context: Context) {
                 favoriteCommandIds = p[Keys.FAVORITE_COMMANDS]
                     ?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: emptySet(),
                 recentCommandIds = p[Keys.RECENT_COMMANDS]
-                    ?.split(",")?.filter { it.isNotBlank() } ?: emptyList()
+                    ?.split(",")?.filter { it.isNotBlank() } ?: emptyList(),
+                dwgConverterUrl = p[Keys.DWG_CONVERTER_URL] ?: ""
             )
             val next = transform(current)
             p[Keys.DEFAULT_UNIT] = next.defaultUnit.name
@@ -124,6 +128,7 @@ class SettingsRepository(private val context: Context) {
             p[Keys.OFFSET_DIST] = next.defaultOffsetDist
             p[Keys.FAVORITE_COMMANDS] = next.favoriteCommandIds.joinToString(",")
             p[Keys.RECENT_COMMANDS] = next.recentCommandIds.joinToString(",")
+            p[Keys.DWG_CONVERTER_URL] = next.dwgConverterUrl
         }
     }
 }

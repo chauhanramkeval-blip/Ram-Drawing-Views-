@@ -46,6 +46,9 @@ fun CadViewportCanvas(
 ) {
     var canvasSize by remember { mutableStateOf(IntSize(1080, 1600)) }
     val currentState by rememberUpdatedState(state)
+    val dwgUnderlayImage = remember(state.dwgPreviewBitmap) {
+        state.dwgPreviewBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+    }
 
     fun screenToWorld(offset: Offset, size: IntSize): Vec2 {
         val vp = currentState.viewport
@@ -161,6 +164,30 @@ fun CadViewportCanvas(
                 topLeft = tl,
                 size = Size(br.x - tl.x, br.y - tl.y),
                 style = Stroke(width = 2f)
+            )
+        }
+
+        // 2.5 Embedded DWG Preview Underlay (allows instant viewing, pan/zoom, and tracing on AC1032 DWGs)
+        val previewBmp = state.dwgPreviewBitmap
+        if (state.showDwgUnderlay && previewBmp != null && !previewBmp.isRecycled && dwgUnderlayImage != null) {
+            val aspect = (previewBmp.width.toFloat() / previewBmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.25f, 4f)
+            val worldW = 480.0
+            val worldH = worldW / aspect
+            val tl = toScreen(Vec2(-worldW * 0.5, worldH * 0.5))
+            val br = toScreen(Vec2(worldW * 0.5, -worldH * 0.5))
+            val drawW = (br.x - tl.x).roundToInt().coerceAtLeast(1)
+            val drawH = (br.y - tl.y).roundToInt().coerceAtLeast(1)
+            drawImage(
+                image = dwgUnderlayImage,
+                dstOffset = androidx.compose.ui.unit.IntOffset(tl.x.roundToInt(), tl.y.roundToInt()),
+                dstSize = androidx.compose.ui.unit.IntSize(drawW, drawH),
+                alpha = if (state.document.entities.isEmpty()) 0.92f else 0.35f
+            )
+            drawRect(
+                color = CadCyan.copy(alpha = 0.45f),
+                topLeft = tl,
+                size = Size(br.x - tl.x, br.y - tl.y),
+                style = Stroke(width = 1.5f)
             )
         }
 

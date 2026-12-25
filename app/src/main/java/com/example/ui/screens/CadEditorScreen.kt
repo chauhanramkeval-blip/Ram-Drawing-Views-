@@ -70,6 +70,7 @@ fun CadEditorScreen(
     var showSaveAsDialog by remember { mutableStateOf(false) }
     var showCommandHistory by remember { mutableStateOf(false) }
     var showCommandPanel by remember { mutableStateOf(false) }
+    var showFileInfo by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(drawingId) {
@@ -221,6 +222,19 @@ fun CadEditorScreen(
                 IconButton(onClick = { viewModel.saveDrawing() }, modifier = Modifier.testTag("editor_save_button")) {
                     Icon(Icons.Outlined.Save, "Save DXF", tint = if (state.isDirty) CadCyan else CadTextSecondary, modifier = Modifier.size(20.dp))
                 }
+                if (state.document.dwgHeaderInfo != null) {
+                    IconButton(
+                        onClick = { showFileInfo = true },
+                        modifier = Modifier.testTag("editor_file_info_button")
+                    ) {
+                        Icon(
+                            Icons.Outlined.Info,
+                            contentDescription = "File Info",
+                            tint = if (state.document.dwgHeaderInfo?.needsDwgConversion == true) CadAmber else CadCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
                 IconButton(onClick = onOpen3D, modifier = Modifier.testTag("editor_3d_button")) {
                     Icon(Icons.Outlined.ViewInAr, "3D Workspace", tint = CadTurquoise, modifier = Modifier.size(21.dp))
                 }
@@ -283,51 +297,31 @@ fun CadEditorScreen(
                 onInsertBlock = { viewModel.insertBlock(it) }
             )
 
-            // 4. Main Interactive CAD Drafting Canvas (or DWG Binary Inspector for binary .dwg files)
-            if (!state.isLoading && state.document.isReadOnlyDwgStub) {
-                DwgBinaryInspectorView(
-                    fileName = "${state.document.name}.dwg",
-                    header = state.document.dwgHeaderInfo,
-                    previewBitmap = state.dwgPreviewBitmap,
-                    onOpenDxfInstead = {
-                        // Broad DXF-compatible MIME filters because many Android file managers lack application/dxf
-                        openDxfLauncher.launch(
-                            arrayOf(
-                                "application/dxf",
-                                "application/x-dxf",
-                                "image/vnd.dxf",
-                                "text/plain",
-                                "application/octet-stream"
-                            )
-                        )
-                    },
-                    onBack = onBack,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
+            // 4. Main Interactive CAD Drafting Canvas (never blocks users on a dead-end DWG screen!)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .background(CadVoidBlack)
+            ) {
+                CadViewportCanvas(
+                    state = state,
+                    onCanvasSize = { canvasSize = it },
+                    onTapWorld = { p, r -> viewModel.onCanvasTap(p, r, canvasSize.width.toFloat(), canvasSize.height.toFloat()) },
+                    onCursorMove = { p, r -> viewModel.updateCursor(p, r) },
+                    onPanScreen = { dx, dy -> viewModel.panByScreenDelta(dx, dy) },
+                    onZoomScreen = { z, fx, fy, w, h -> viewModel.zoomAround(z, fx, fy, w, h) },
+                    onLongPress = { _, _ -> showContextMenu = true }
                 )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .clipToBounds()
-                        .background(CadVoidBlack)
-                ) {
-                    if (state.isLoading) {
-                        CircularProgressIndicator(color = CadCyan, modifier = Modifier.align(Alignment.Center))
-                    } else {
-                        CadViewportCanvas(
-                            state = state,
-                            onCanvasSize = { canvasSize = it },
-                            onTapWorld = { p, r -> viewModel.onCanvasTap(p, r, canvasSize.width.toFloat(), canvasSize.height.toFloat()) },
-                            onCursorMove = { p, r -> viewModel.updateCursor(p, r) },
-                            onPanScreen = { dx, dy -> viewModel.panByScreenDelta(dx, dy) },
-                            onZoomScreen = { z, fx, fy, w, h -> viewModel.zoomAround(z, fx, fy, w, h) },
-                            onLongPress = { _, _ -> showContextMenu = true }
-                        )
-                    }
+
+                // Smooth progress overlay for large 10–25+ MB DWG/DXF loads & Auto-DXF conversions
+                if (state.isLoading || state.isConvertingDwg) {
+                    DwgProgressOverlay(
+                        progress = state.loadProgress,
+                        modifier = Modifier.matchParentSize()
+                    )
+                }
 
                     // Turquoise Step-by-Step Instruction Banner for LINE / Special Modes, or Standard Tool Prompt
                     val isLineMode = state.activeTool == CadTool.LINE
@@ -537,6 +531,34 @@ fun CadEditorScreen(
                     )
                 }
 
+                // Non-blocking Auto-DXF Conversion Banner (bottom of canvas when no Draw keypad is open)
+                val dwgHeader = state.document.dwgHeaderInfo
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isLineMode && !isShapeDrawMode && state.showDwgBanner && dwgHeader?.needsDwgConversion == true,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                ) {
+                    if (dwgHeader != null) {
+                        DwgAutoConvertBanner(
+                            header = dwgHeader,
+                            hasUnderlay = state.dwgPreviewBitmap != null,
+                            showUnderlay = state.showDwgUnderlay,
+                            isConverting = state.isConvertingDwg,
+                            onConvertAutoDxf = {
+                                viewModel.convertCurrentDwgToDxf(
+                                    canvasSize.width.toFloat(),
+                                    canvasSize.height.toFloat()
+                                )
+                            },
+                            onToggleUnderlay = { viewModel.toggleDwgUnderlay() },
+                            onOpenFileInfo = { showFileInfo = true },
+                            onDismiss = { viewModel.dismissDwgBanner() }
+                        )
+                    }
+                }
+
                 // Long-Press Context Menu
                 DropdownMenu(
                     expanded = showContextMenu,
@@ -668,7 +690,6 @@ fun CadEditorScreen(
                     StatusTogglePill(state.document.unit.symbol.uppercase(), true, CadViolet) { showMeasure = true }
                 }
             }
-            }
         }
     }
 
@@ -717,6 +738,57 @@ fun CadEditorScreen(
         )
     }
     if (showHelp) HelpAndSdkDialog { showHelp = false }
+    if (showFileInfo) {
+        DwgFileInfoSheet(
+            fileName = "${state.document.name}.${state.document.fileFormat.lowercase()}",
+            header = state.document.dwgHeaderInfo,
+            previewBitmap = state.dwgPreviewBitmap,
+            converterUrl = state.dwgConverterUrl,
+            onConvertAutoDxf = {
+                viewModel.convertCurrentDwgToDxf(
+                    canvasSize.width.toFloat(),
+                    canvasSize.height.toFloat()
+                )
+            },
+            onConfigureConverter = { viewModel.openConverterDialog() },
+            onOpenDxfInstead = {
+                openDxfLauncher.launch(
+                    arrayOf(
+                        "application/dxf",
+                        "application/x-dxf",
+                        "image/vnd.dxf",
+                        "text/plain",
+                        "application/octet-stream"
+                    )
+                )
+            },
+            onDismiss = { showFileInfo = false }
+        )
+    }
+    if (state.showConverterDialog) {
+        DwgConverterConfigDialog(
+            currentUrl = state.dwgConverterUrl,
+            onSaveAndConvert = { url ->
+                viewModel.convertCurrentDwgToDxf(
+                    canvasSize.width.toFloat(),
+                    canvasSize.height.toFloat(),
+                    overrideUrl = url
+                )
+            },
+            onOpenDxfInstead = {
+                openDxfLauncher.launch(
+                    arrayOf(
+                        "application/dxf",
+                        "application/x-dxf",
+                        "image/vnd.dxf",
+                        "text/plain",
+                        "application/octet-stream"
+                    )
+                )
+            },
+            onDismiss = { viewModel.dismissConverterDialog() }
+        )
+    }
     if (showCommandPanel) {
         CommandSelectionPanel(
             favoriteIds = state.favoriteCommandIds,

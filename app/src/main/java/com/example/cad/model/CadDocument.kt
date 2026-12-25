@@ -17,7 +17,8 @@ data class CadDocument(
     val fileFormat: String = "DXF",
     val lastModified: Long = System.currentTimeMillis(),
     val scaleLabel: String = "1:1",
-    val isReadOnlyDwgStub: Boolean = false
+    val isReadOnlyDwgStub: Boolean = false,
+    val sourceDwgPath: String? = null
 ) {
     fun getLayer(name: String): CadLayer =
         layers.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: layers.first()

@@ -90,57 +90,134 @@ class DrawingRepository(
         }
     }
 
-    suspend fun loadDocument(id: String): CadDocument? = withContext(Dispatchers.IO) {
+    suspend fun loadDocument(
+        id: String,
+        onProgress: (DwgLoadProgress) -> Unit = {}
+    ): CadDocument? = withContext(Dispatchers.IO) {
         val record = dao.getById(id) ?: return@withContext null
         val file = File(record.filePath)
         if (!file.exists()) return@withContext null
         if (record.format.equals("DWG", true) && file.extension.equals("dwg", true)) {
-            val (header, _) = DwgEngine.inspectStream(file.inputStream())
-            return@withContext DwgEngine.createInspectionDocument(id, record.name, header)
+            val convertedDxf = File(drawingsDir, "${id}_converted.dxf")
+            if (convertedDxf.exists() && convertedDxf.length() > 16L) {
+                onProgress(DwgLoadProgress("Opening converted DXF", 0.50f, record.name))
+                val parsed = convertedDxf.inputStream().buffered(65536).use {
+                    DxfParser.parse(it, id, record.name)
+                }
+                val hdr = DwgBinaryParser.inspectFileStreaming(file).copy(needsDwgConversion = false)
+                onProgress(DwgLoadProgress("Ready", 1.0f, "${parsed.entities.size} entities"))
+                return@withContext parsed.copy(
+                    lastModified = record.modifiedAt,
+                    fileFormat = "DXF",
+                    dwgHeaderInfo = hdr,
+                    isReadOnlyDwgStub = false,
+                    sourceDwgPath = file.absolutePath
+                )
+            }
+            return@withContext DwgBinaryParser.openDwgWorkspace(
+                file = file,
+                docId = id,
+                displayName = record.name,
+                outputDxfFile = convertedDxf,
+                onProgress = onProgress
+            )
         }
-        file.inputStream().use { DxfParser.parse(it, id, record.name) }.copy(
+        onProgress(DwgLoadProgress("Loading vector drawing", 0.45f, record.name))
+        val parsed = file.inputStream().buffered(65536).use {
+            DxfParser.parse(it, id, record.name)
+        }.copy(
             lastModified = record.modifiedAt,
             fileFormat = record.format
         )
+        onProgress(DwgLoadProgress("Ready", 1.0f, "${parsed.entities.size} entities"))
+        parsed
     }
 
     suspend fun loadDwgPreview(id: String): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
         val record = dao.getById(id) ?: return@withContext null
         val file = File(record.filePath)
         if (!file.exists() || !file.extension.equals("dwg", true)) return@withContext null
-        val (header, bytes) = DwgEngine.inspectStream(file.inputStream())
-        DwgEngine.extractEmbeddedPreview(bytes, header)
+        val header = DwgBinaryParser.inspectFileStreaming(file)
+        DwgBinaryParser.extractEmbeddedPreviewFromFile(file, header)
     }
 
-    suspend fun importFromUri(uri: Uri): Result<CadDocument> = withContext(Dispatchers.IO) {
+    suspend fun importFromUri(
+        uri: Uri,
+        onProgress: (DwgLoadProgress) -> Unit = {}
+    ): Result<CadDocument> = withContext(Dispatchers.IO) {
         runCatching {
             val displayName = queryDisplayName(uri) ?: "Imported_${System.currentTimeMillis() % 10000}.dxf"
             val isDwg = displayName.endsWith(".dwg", ignoreCase = true)
             val id = "imp_${UUID.randomUUID().toString().take(8)}"
 
             if (isDwg) {
+                val expectedSize = queryDisplaySize(uri)
+                val dest = File(drawingsDir, "$id.dwg")
                 val input = context.contentResolver.openInputStream(uri)
                     ?: error("Cannot open selected DWG file")
-                val (header, bytes) = DwgEngine.inspectStream(input)
-                val dest = File(drawingsDir, "$id.dwg")
-                dest.writeBytes(bytes)
-                val doc = DwgEngine.createInspectionDocument(id, displayName, header)
-                val thumbFile = File(thumbsDir, "$id.png")
-                val embedded = DwgEngine.extractEmbeddedPreview(bytes, header)
-                if (embedded != null) {
-                    FileOutputStream(thumbFile).use { embedded.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it) }
-                    embedded.recycle()
-                } else {
-                    CadExportEngine.exportPng(doc, thumbFile, 480, 300, darkBackground = true)
+                input.use { src ->
+                    FileOutputStream(dest).buffered(65536).use { out ->
+                        val buf = ByteArray(65536)
+                        var copied = 0L
+                        var read = src.read(buf)
+                        while (read >= 0) {
+                            if (read > 0) {
+                                out.write(buf, 0, read)
+                                copied += read
+                                if (expectedSize > 0L) {
+                                    val frac = (copied.toFloat() / expectedSize).coerceIn(0f, 1f) * 0.25f
+                                    onProgress(
+                                        DwgLoadProgress(
+                                            stage = "Copying DWG to workspace",
+                                            fraction = frac,
+                                            detail = "${copied / 1024} / ${expectedSize / 1024} KB"
+                                        )
+                                    )
+                                }
+                            }
+                            read = src.read(buf)
+                        }
+                        out.flush()
+                    }
                 }
+
+                val convertedDxf = File(drawingsDir, "${id}_converted.dxf")
+                val doc = DwgBinaryParser.openDwgWorkspace(
+                    file = dest,
+                    docId = id,
+                    displayName = displayName,
+                    outputDxfFile = convertedDxf,
+                    onProgress = onProgress
+                )
+                val header = doc.dwgHeaderInfo ?: DwgBinaryParser.inspectFileStreaming(dest)
+
+                val thumbFile = File(thumbsDir, "$id.png")
+                if (doc.entities.isNotEmpty()) {
+                    try {
+                        CadExportEngine.exportPng(doc, thumbFile, 480, 300, darkBackground = true)
+                    } catch (_: Exception) {}
+                } else {
+                    val embedded = DwgBinaryParser.extractEmbeddedPreviewFromFile(dest, header)
+                    if (embedded != null) {
+                        FileOutputStream(thumbFile).use {
+                            embedded.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it)
+                        }
+                        embedded.recycle()
+                    } else {
+                        try {
+                            CadExportEngine.exportPng(doc, thumbFile, 480, 300, darkBackground = true)
+                        } catch (_: Exception) {}
+                    }
+                }
+
                 dao.upsert(
                     DrawingRecord(
                         id = id,
                         name = doc.name,
                         filePath = dest.absolutePath,
                         safUri = uri.toString(),
-                        format = "DWG",
-                        fileSizeBytes = bytes.size.toLong(),
+                        format = if (doc.entities.isNotEmpty()) "DXF" else "DWG",
+                        fileSizeBytes = dest.length(),
                         entityCount = doc.entities.size,
                         layerCount = doc.layers.size,
                         modifiedAt = System.currentTimeMillis(),
@@ -150,12 +227,71 @@ class DrawingRepository(
                 )
                 doc
             } else {
+                onProgress(DwgLoadProgress("Parsing DXF drawing", 0.45f, displayName))
                 val input = context.contentResolver.openInputStream(uri)
                     ?: error("Cannot open selected DXF file")
-                val doc = DxfParser.parse(input, id, displayName)
+                val doc = input.buffered(65536).use { DxfParser.parse(it, id, displayName) }
                 saveDocument(doc, safUri = uri)
+                onProgress(DwgLoadProgress("Ready", 1.0f, "${doc.entities.size} entities"))
                 doc
             }
+        }
+    }
+
+    /**
+     * Converts a local `.dwg` file to `.dxf` using LibreDWG native JNI (if bundled) or
+     * the configured Auto-DXF REST converter endpoint, parses the resulting vectors,
+     * saves them to disk/Room, and returns the editable [CadDocument].
+     */
+    suspend fun convertDwgToDxfAndSave(
+        doc: CadDocument,
+        converterUrl: String,
+        onProgress: (DwgLoadProgress) -> Unit = {}
+    ): Result<CadDocument> = withContext(Dispatchers.IO) {
+        runCatching {
+            val sourcePath = doc.sourceDwgPath ?: dao.getById(doc.id)?.filePath
+                ?: error("Original DWG file path not found.")
+            val sourceFile = File(sourcePath)
+            if (!sourceFile.exists() || !sourceFile.extension.equals("dwg", true)) {
+                error("Source DWG file is no longer available on device.")
+            }
+
+            val outDxf = File(drawingsDir, "${doc.id}_converted.dxf")
+
+            if (LibreDwgNativeBridge.isNativeAvailable) {
+                onProgress(DwgLoadProgress("Decoding with LibreDWG", 0.35f, sourceFile.name))
+                LibreDwgNativeBridge.convertDwgToDxfFile(sourceFile, outDxf).getOrThrow()
+            } else {
+                DwgConversionService.convertDwgToDxfStreaming(
+                    dwgFile = sourceFile,
+                    outputDxfFile = outDxf,
+                    endpointUrl = converterUrl,
+                    onProgress = onProgress
+                ).getOrThrow()
+            }
+
+            onProgress(DwgLoadProgress("Parsing converted DXF vectors", 0.92f, "Building layers & entities"))
+            val parsed = outDxf.inputStream().buffered(65536).use {
+                DxfParser.parse(it, doc.id, doc.name)
+            }.copy(
+                fileFormat = "DXF",
+                dwgHeaderInfo = doc.dwgHeaderInfo?.copy(needsDwgConversion = false),
+                isReadOnlyDwgStub = false,
+                sourceDwgPath = sourceFile.absolutePath
+            )
+            saveDocument(parsed)
+            onProgress(DwgLoadProgress("Conversion complete", 1.0f, "${parsed.entities.size} entities loaded"))
+            parsed
+        }
+    }
+
+    private fun queryDisplaySize(uri: Uri): Long {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
+            } ?: -1L
+        } catch (_: Exception) {
+            -1L
         }
     }
 

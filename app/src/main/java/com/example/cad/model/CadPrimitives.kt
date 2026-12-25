@@ -228,7 +228,10 @@ data class DwgHeaderInfo(
     val maintenanceVersion: Int = 0,
     val codePage: Int = 0,
     val notes: String = "",
-    val previewFormat: String? = null
+    val previewFormat: String? = null,
+    val sectionCount: Int = 0,
+    val needsDwgConversion: Boolean = false,
+    val nativeEngineStatus: String = "Native LibreDWG (.so) not bundled"
 )
 
 enum class LayoutMode(val label: String) {

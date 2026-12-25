@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.cad.command.*
 import com.example.cad.engine.*
+import com.example.cad.io.DwgLoadProgress
+import com.example.cad.io.LibreDwgNativeBridge
 import com.example.cad.model.*
 import com.example.data.DrawingRepository
 import com.example.data.SettingsRepository
@@ -87,7 +89,13 @@ data class EditorUiState(
     val specialMode: SpecialCommandMode = SpecialCommandMode.NONE,
     val openLayersRequestId: Int = 0,
     val dwgPreviewBitmap: android.graphics.Bitmap? = null,
-    val shapeInputState: ShapeInputState = ShapeInputState()
+    val shapeInputState: ShapeInputState = ShapeInputState(),
+    val loadProgress: DwgLoadProgress? = null,
+    val isConvertingDwg: Boolean = false,
+    val showDwgUnderlay: Boolean = true,
+    val showDwgBanner: Boolean = true,
+    val dwgConverterUrl: String = "",
+    val showConverterDialog: Boolean = false
 )
 
 class CadEditorViewModel(
@@ -131,7 +139,8 @@ class CadEditorViewModel(
                         filletRadius = s.defaultFilletRadius,
                         offsetDist = s.defaultOffsetDist,
                         favoriteCommandIds = commandManager.history.favoriteCommandIds,
-                        recentCommandIds = commandManager.history.recentCommandIds
+                        recentCommandIds = commandManager.history.recentCommandIds,
+                        dwgConverterUrl = s.dwgConverterUrl
                     )
                 }
             }
@@ -150,12 +159,22 @@ class CadEditorViewModel(
 
     fun openDocument(id: String, viewportWidthPx: Float = 1080f, viewportHeightPx: Float = 1600f) {
         viewModelScope.launch {
-            _state.update { it.copy(isLoading = true, dwgPreviewBitmap = null) }
-            val loaded = drawingRepo.loadDocument(id)
-                ?: drawingRepo.createNewDrawing("Drawing_1", CadUnit.MM)
-            val previewBmp = if (loaded.isReadOnlyDwgStub) {
+            _state.update {
+                it.copy(
+                    isLoading = true,
+                    loadProgress = DwgLoadProgress("Opening drawing", 0.08f),
+                    dwgPreviewBitmap = null,
+                    showDwgBanner = true
+                )
+            }
+            val loaded = drawingRepo.loadDocument(id) { prog ->
+                _state.update { it.copy(loadProgress = prog) }
+            } ?: drawingRepo.createNewDrawing("Drawing_1", CadUnit.MM)
+
+            val previewBmp = if (loaded.dwgHeaderInfo != null && loaded.entities.isEmpty()) {
                 drawingRepo.loadDwgPreview(loaded.id)
             } else null
+
             undoStack.clear()
             redoStack.clear()
             val solids = Cad3DEngine.convertEntitiesToSolids(loaded)
@@ -163,7 +182,10 @@ class CadEditorViewModel(
                 it.copy(
                     document = loaded,
                     dwgPreviewBitmap = previewBmp,
+                    showDwgUnderlay = previewBmp != null,
+                    showDwgBanner = loaded.dwgHeaderInfo?.needsDwgConversion == true,
                     isLoading = false,
+                    loadProgress = null,
                     selectedIds = emptySet(),
                     pendingPoints = emptyList(),
                     pendingFirstEntityId = null,
@@ -184,10 +206,18 @@ class CadEditorViewModel(
 
     fun importAndOpenDxf(uri: Uri, viewportWidthPx: Float = 1080f, viewportHeightPx: Float = 1600f) {
         viewModelScope.launch {
-            _state.update { it.copy(isLoading = true) }
-            val res = drawingRepo.importFromUri(uri)
+            _state.update {
+                it.copy(
+                    isLoading = true,
+                    loadProgress = DwgLoadProgress("Importing drawing", 0.05f),
+                    showDwgBanner = true
+                )
+            }
+            val res = drawingRepo.importFromUri(uri) { prog ->
+                _state.update { it.copy(loadProgress = prog) }
+            }
             res.onSuccess { doc ->
-                val previewBmp = if (doc.isReadOnlyDwgStub) {
+                val previewBmp = if (doc.dwgHeaderInfo != null && doc.entities.isEmpty()) {
                     drawingRepo.loadDwgPreview(doc.id)
                 } else null
                 undoStack.clear()
@@ -197,7 +227,10 @@ class CadEditorViewModel(
                     it.copy(
                         document = doc,
                         dwgPreviewBitmap = previewBmp,
+                        showDwgUnderlay = previewBmp != null,
+                        showDwgBanner = doc.dwgHeaderInfo?.needsDwgConversion == true,
                         isLoading = false,
+                        loadProgress = null,
                         selectedIds = emptySet(),
                         pendingPoints = emptyList(),
                         pendingFirstEntityId = null,
@@ -207,10 +240,11 @@ class CadEditorViewModel(
                         canRedo = false,
                         isDirty = false,
                         solids3D = solids,
-                        toastMessage = if (doc.isReadOnlyDwgStub) {
-                            "Selected file is a binary DWG. Please pick a .dxf file."
-                        } else {
-                            "Opened ${doc.name}.dxf (${doc.entities.size} entities)"
+                        toastMessage = when {
+                            doc.dwgHeaderInfo?.needsDwgConversion == true ->
+                                "Opened ${doc.name}.dwg — trace over preview or tap Convert & Open (Auto-DXF)"
+                            else ->
+                                "Opened ${doc.name} (${doc.entities.size} entities)"
                         },
                         commandHistory = listOf("Imported '${doc.name}' (${doc.fileFormat})")
                     )
@@ -220,11 +254,86 @@ class CadEditorViewModel(
                 _state.update {
                     it.copy(
                         isLoading = false,
-                        toastMessage = "Could not open DXF: ${err.message}"
+                        loadProgress = null,
+                        toastMessage = "Could not open file: ${err.message}"
                     )
                 }
             }
         }
+    }
+
+    fun convertCurrentDwgToDxf(
+        viewW: Float = 1080f,
+        viewH: Float = 1600f,
+        overrideUrl: String? = null
+    ) {
+        val st = _state.value
+        val targetUrl = (overrideUrl ?: st.dwgConverterUrl).trim()
+        if (!LibreDwgNativeBridge.isNativeAvailable && targetUrl.isEmpty()) {
+            _state.update { it.copy(showConverterDialog = true) }
+            return
+        }
+        viewModelScope.launch {
+            if (overrideUrl != null) {
+                settingsRepo.update { it.copy(dwgConverterUrl = targetUrl) }
+            }
+            _state.update {
+                it.copy(
+                    isConvertingDwg = true,
+                    showConverterDialog = false,
+                    dwgConverterUrl = targetUrl,
+                    loadProgress = DwgLoadProgress("Preparing Auto-DXF conversion", 0.04f, st.document.name)
+                )
+            }
+            val res = drawingRepo.convertDwgToDxfAndSave(st.document, targetUrl) { prog ->
+                _state.update { it.copy(loadProgress = prog) }
+            }
+            res.onSuccess { convertedDoc ->
+                undoStack.clear()
+                redoStack.clear()
+                val solids = Cad3DEngine.convertEntitiesToSolids(convertedDoc)
+                _state.update {
+                    it.copy(
+                        document = convertedDoc,
+                        isConvertingDwg = false,
+                        loadProgress = null,
+                        showDwgBanner = false,
+                        showDwgUnderlay = false,
+                        canUndo = false,
+                        canRedo = false,
+                        isDirty = false,
+                        solids3D = solids,
+                        toastMessage = "Converted ${convertedDoc.name} to editable DXF (${convertedDoc.entities.size} entities)",
+                        commandHistory = (it.commandHistory + "Auto-DXF converted: ${convertedDoc.entities.size} entities").takeLast(30)
+                    )
+                }
+                zoomExtents(viewW, viewH)
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        isConvertingDwg = false,
+                        loadProgress = null,
+                        toastMessage = "Auto-DXF failed: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleDwgUnderlay() {
+        _state.update { it.copy(showDwgUnderlay = !it.showDwgUnderlay) }
+    }
+
+    fun dismissDwgBanner() {
+        _state.update { it.copy(showDwgBanner = false) }
+    }
+
+    fun openConverterDialog() {
+        _state.update { it.copy(showConverterDialog = true) }
+    }
+
+    fun dismissConverterDialog() {
+        _state.update { it.copy(showConverterDialog = false) }
     }
 
     fun log(msg: String) {

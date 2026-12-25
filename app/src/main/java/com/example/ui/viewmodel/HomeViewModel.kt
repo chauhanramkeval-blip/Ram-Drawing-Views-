@@ -86,10 +86,11 @@ class HomeViewModel(
             val res = drawingRepo.importFromUri(uri)
             _isLoading.value = false
             res.onSuccess { doc ->
-                _statusMessage.value = if (doc.isReadOnlyDwgStub) {
-                    "Opened DWG header inspector (${doc.dwgHeaderInfo?.signature ?: "DWG"})"
-                } else {
-                    "Imported ${doc.name}.dxf (${doc.entities.size} entities)"
+                _statusMessage.value = when {
+                    doc.fileFormat.equals("DWG", true) && doc.entities.isEmpty() ->
+                        "Opened ${doc.name}.dwg (${doc.dwgHeaderInfo?.signature ?: "DWG"}) — Auto-DXF ready"
+                    else ->
+                        "Opened ${doc.name} (${doc.entities.size} entities)"
                 }
                 onImported(doc)
             }.onFailure { err ->

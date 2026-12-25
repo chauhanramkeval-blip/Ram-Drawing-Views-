@@ -60,6 +60,10 @@ jobs:
       - name: Set up Gradle caching
         uses: gradle/actions/setup-gradle@v4
 
+      # Optional offline LibreDWG native decoding:
+      # Standard CI builds cleanly without NDK/autotools. If you cross-compile
+      # libdwg2dxf_jni.so + libredwg.so (from app/src/main/cpp/), place them in
+      # app/src/main/jniLibs/<abi>/ and Gradle will package them automatically.
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
